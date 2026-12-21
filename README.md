@@ -181,5 +181,6 @@ fleet, copy those files from [`templates/fleet`](templates/fleet).
 ## Versions and releases
 
 rig is pre-1.0, so the fleet format may still change between releases. Each
-release's notes say what changed. To publish a release, push a tag such as
-`v0.2.0`; the release workflow tests, builds and publishes it.
+release's notes say what changed. `main` always matches the latest release;
+work happens on release and feature branches, as described in
+[CONTRIBUTING.md](CONTRIBUTING.md).

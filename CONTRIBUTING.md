@@ -88,17 +88,22 @@ a patch. Call out any change to the fleet format in the pull request, because
 the release notes are built from those.
 
 1. Merge every work branch into `release/X.Y.Z` and check CI is green.
-2. Open a pull request from `release/X.Y.Z` into `main` and merge it with a
+2. Draft the release on GitHub: tag `vX.Y.Z` (it doesn't need to exist yet),
+   target `main`, and notes written for someone who already knows rig: what
+   changed, not what rig is. The "Generate release notes" button is a starting
+   point. A draft is invisible to everyone else until it's published.
+3. Open a pull request from `release/X.Y.Z` into `main` and merge it with a
    merge commit.
-3. Tag `main` and push the tag:
+4. Publish, by pushing the tag:
    ```bash
    git switch main && git pull --ff-only
    git tag -a vX.Y.Z -m "rig vX.Y.Z" && git push origin vX.Y.Z
    ```
-4. The release workflow runs the tests, builds the archives and publishes a
-   GitHub release with notes generated from the merged pull requests. Read
-   them, and tidy them for someone who already knows rig: what changed, not
-   what rig is.
+   The release workflow runs the tests, builds the archives, attaches them to
+   the draft and publishes it, so the release appears complete. Pressing
+   Publish on the draft works too: it creates the tag on `main`, and the
+   workflow attaches the archives a minute or two later. Without a draft, the
+   workflow publishes a release with generated notes.
 5. Cut the next `release/X.Y.Z` from `main` when work on it starts.
 
 `scripts/build-release.sh vX.Y.Z` builds the same archives locally in `dist/`.

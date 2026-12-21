@@ -1,0 +1,108 @@
+# rig guide
+
+For you, or the agent working for you, before changing a rig fleet. The README
+explains rig for people; this explains how to work in a fleet without breaking
+the machine you're on. Full docs: https://github.com/bhaveshsooka/rig
+
+## What rig is
+
+rig sets up machines from a **fleet**: a private git repo with one branch per
+machine. Each machine branch has:
+
+- `home/`: files mirrored into the home folder (`home/.zshrc` is `~/.zshrc`)
+- `machine.toml`: settings for that machine (file modes, local files, apps, shell)
+- `packages.toml`: packages per package manager
+- `MACHINE.md`: notes about the machine
+
+`main` holds only what every machine shares: `rig.toml` (naming, folders,
+ignore list), the README, `AGENTS.md`, and harness settings. Machine branches
+never edit `main`'s files, so `rig sync` (merging main in) can't conflict.
+
+## The live checkout: the rule that matters most
+
+On a machine rig has set up, the fleet folder is the **live checkout**: most
+config files in the home folder are symlinks into it. Whatever is checked out
+there *is* the machine's config, right now.
+
+**Never run these in the live checkout:**
+
+- `git switch` / `git checkout <branch>`: the configs vanish or become another machine's
+- `git stash`: reverts uncommitted config edits on the live machine
+- `git reset --hard`, `git clean -f`: throw away or delete live config files
+- `git rebase`, `git bisect`: rewrite the files while they run
+
+`git checkout -- <file>` (restoring one file) is fine. So are `git pull`,
+`git commit`, `git push` and `rig sync`.
+
+**To work on any other branch (main, or another machine), use a worktree
+outside the live checkout:**
+
+```bash
+git -C <live checkout> worktree add <path outside it> <branch>
+# edit and commit in <path>, push if the fleet has a remote
+git -C <live checkout> worktree remove <path>
+rig sync          # in the live checkout, if you changed main
+```
+
+Put worktrees next to the live checkout, not inside it. Remove them when done:
+git won't check out a branch anywhere else while a worktree holds it.
+
+In a worktree, `rig plan` warns that the branch isn't this machine's, and
+`rig apply`, `install` and `add` refuse to run. That's expected.
+
+Moving or renaming the live checkout also breaks the links. Afterwards, run
+`rig apply --force` from its new location.
+
+## Common jobs
+
+Run them from the live checkout unless the job is about another branch.
+
+**Track a config file or folder:** `rig add <path>`. It moves the file into
+`home/` and leaves a link. For a folder, it skips `.git` and the `ignore`
+patterns in `rig.toml`. Check that nothing unwanted came along (state files,
+caches, logs) before saving.
+
+**Choose how a file is applied** (`[files]` in `machine.toml`):
+
+- `link`, the default: only the user edits the file
+- `append`: another program also writes it (shell rc files, files an installer
+  edits); rig manages a marked block and leaves the rest alone
+- `print`: another program rewrites it whole, or appending would break it
+  (JSON); rig only shows the snippet
+
+**Secrets and employer or client details** never go in the fleet. Keep the real
+file where the user backs things up and list it under `[local]`; rig links it
+into place. Tracked configs include it, e.g. `Include config.local` in
+`~/.ssh/config`, `[include] path = ~/.config/git/config.local` in git.
+
+**Add a package:** put it in `packages.toml` under the right manager
+(`pacman`, `aur`, `apt`, `flatpak`, `winget`), then `rig install`. For one app
+with its configs and setup commands: `rig install <app>`. Add an
+`[apps.<app>]` entry only if its config isn't at `.config/<app>`, or it needs
+setup commands (plugins and so on). Setup commands must be safe to re-run.
+
+**Save changes:** `rig save "message"`. It scans for secrets before committing.
+If it flags something, look at it: move real secrets to a local file. Only
+use `--no-scan` when you've confirmed they're false alarms.
+
+**Check your work:** `rig plan` shows what `install` and `apply` would change.
+`rig status` shows fleet git state and drift. Both are read-only.
+
+**New machine:** `rig init <branch>`, or `rig init <branch> --from <existing>`
+to start as a copy of a similar machine. Branch names follow `[naming]` in
+`rig.toml`; the `{host}` part must be the machine's hostname.
+
+## Ask the user first
+
+- before `rig apply --force` (it replaces files; backups go to
+  `~/.local/state/rig/backups/`)
+- before deleting anything in the home folder or the fleet
+- before pushing, or creating remotes
+- before changing `rig.toml` on `main`: it affects every machine
+- when a file might hold a secret and you aren't sure
+
+## Fleet-specific notes
+
+The fleet's own `AGENTS.md` describes things particular to that fleet: what its
+contexts mean, where local files are kept, and any exceptions to the rules.
+Read it too.

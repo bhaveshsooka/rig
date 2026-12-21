@@ -75,10 +75,8 @@ a machine branch             created from main with `rig init`
 ### Creating one
 
 ```bash
-mkdir fleet && cd fleet
-git init -b main
-$EDITOR rig.toml            # see below
-git add -A && git commit -m "start fleet"
+rig new ~/fleet             # rig.toml, README, AGENTS.md, CLAUDE.md, first commit
+cd ~/fleet && $EDITOR rig.toml
 ```
 
 Push it to a **private** remote. rig finds the fleet through `$RIG_FLEET`,
@@ -180,6 +178,7 @@ need admin rights there. After editing a copied file, run
 ## Commands
 
 ```
+rig new <folder>                      start a new fleet repo
 rig init <branch> [--from <branch>]   create a machine branch (from main, or copy another machine)
 rig plan                              show what install and apply would change
 rig install [<app>...]                install missing packages, or just these apps
@@ -188,6 +187,8 @@ rig status                            fleet git state and a drift summary
 rig add <path>... [--force]           move files into the fleet and link them back
 rig save "message" [--no-scan]        secret-scan, commit, pull --rebase, push
 rig sync                              pull this branch and merge main into it
+rig guide                             how to work in a fleet safely (for you or your agent)
+rig version                           print rig's version
 ```
 
 `rig install herdr` sets up one app and nothing else: it installs the herdr
@@ -214,6 +215,50 @@ backed-up folder, clone the fleet, `rig install`, `rig apply`.
 `rig save` scans what you're about to commit for private keys, common token
 formats and literal values assigned to names like `password` or `api_key`, and
 refuses to commit if it finds any.
+
+## The live checkout
+
+On a machine rig has set up, the fleet folder is the **live checkout**: your
+config files are links into it, so whatever is checked out there *is* the
+machine's config. Never run `git switch`, `git checkout <branch>`, `git stash`,
+`git reset --hard`, `git clean -f`, `git rebase` or `git bisect` in it. Each
+one changes or removes the files behind the links, and your configs break
+until it's undone.
+
+To work on `main` or another machine's branch, use a worktree outside the live
+checkout:
+
+```bash
+cd <live checkout>
+git worktree add ../fleet-main main     # edit and commit in ../fleet-main
+git worktree remove ../fleet-main
+rig sync                                # bring main into this machine
+```
+
+`rig apply` installs a git `post-checkout` hook in the live checkout that warns
+straight away if you switch branches there by accident. Worktrees and other
+clones stay quiet.
+
+If you move or rename the live checkout, run `rig apply --force` from the new
+location to repoint the links.
+
+## Working with an agent
+
+`rig guide` prints a guide written for agents (and handy for people): the
+rules, step-by-step recipes for common jobs, how to check the result, and which
+steps need your OK first. It ships with rig, so it's always current.
+
+A fleet made with `rig new` also has:
+
+- `AGENTS.md`: tells any agent it's in a rig fleet, to run `rig guide`, and
+  the live-checkout rule, plus a "This fleet" section for your own notes
+- `CLAUDE.md`: imports `AGENTS.md` for Claude Code
+- `.claude/settings.json`: a Claude Code hook that runs `rig hook claude`,
+  which **blocks** the risky git commands above in the live checkout before
+  they run and points the agent to a worktree
+
+For an existing fleet, copy those files from
+[`templates/fleet`](templates/fleet) onto its `main` branch.
 
 ## Shell setup
 

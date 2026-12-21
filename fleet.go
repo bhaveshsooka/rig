@@ -279,11 +279,13 @@ func (f *Fleet) rigVars() map[string]string {
 }
 
 // stateDir holds rig's own bookkeeping: what it linked, and backups.
-func (f *Fleet) stateDir() string {
+func (f *Fleet) stateDir() string { return stateDirFor(f.Home) }
+
+func stateDirFor(home string) string {
 	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" {
 		return filepath.Join(dir, "rig")
 	}
-	return filepath.Join(f.Home, ".local", "state", "rig")
+	return filepath.Join(home, ".local", "state", "rig")
 }
 
 // configDir holds files rig generates for your shell to read.

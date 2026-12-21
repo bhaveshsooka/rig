@@ -1,10 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func TestParseBranch(t *testing.T) {
@@ -54,20 +57,13 @@ func TestBlocks(t *testing.T) {
 }
 
 func TestSecretPatterns(t *testing.T) {
-	hit := func(line string) bool {
-		for _, p := range secretPatterns {
-			if p.re.MatchString(line) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, s := range []string{`PASSPHRASE="Hunter2Hunter2!"`, `BORG_PASSPHRASE=Hunter2Hunter2`, `"api_key": "abcdefghij"`, "token: abcdefgh12345", "-----BEGIN OPENSSH PRIVATE KEY-----", "ghp_" + strings.Repeat("a", 36)} {
+	hit := func(line string) bool { return secretIn(line) != "" }
+	for _, s := range []string{`PASSPHRASE="Hunter2Hunter2!"`, `BORG_PASSPHRASE=Hunter2Hunter2`, `"api_key": "abcd1234efgh"`, "token: abcdefgh12345", "-----BEGIN OPENSSH PRIVATE KEY-----", "ghp_" + strings.Repeat("a", 36)} {
 		if !hit(s) {
 			t.Errorf("should flag %q", s)
 		}
 	}
-	for _, s := range []string{`export GITHUB_TOKEN="$TOKEN"`, "alias tokens='ls'", "password = $BORG_PASS", `API_TOKEN="$X"`} {
+	for _, s := range []string{`export GITHUB_TOKEN="$TOKEN"`, "alias tokens='ls'", "password = $BORG_PASS", `API_TOKEN="$X"`, `{ token = "state_text", rules = [] }`, `TOKEN = "active_branch"`} {
 		if hit(s) {
 			t.Errorf("should not flag %q", s)
 		}
@@ -308,5 +304,110 @@ func TestLocalFiles(t *testing.T) {
 	}
 	if err := f.addFile(".ssh/config.local", false); err == nil {
 		t.Error("rig add must refuse files listed under [local]")
+	}
+}
+
+func TestRiskyGit(t *testing.T) {
+	live := t.TempDir()
+	home := t.TempDir()
+	other := t.TempDir()
+	for _, c := range []struct {
+		cwd, command string
+		risky        bool
+	}{
+		{live, "git switch main", true},
+		{live, "git checkout main", true},
+		{live, "git checkout -- home/.zshrc", false},
+		{live, "git status && git stash", true},
+		{live, "git stash list", false},
+		{live, "git reset --hard HEAD", true},
+		{live, "git reset HEAD~1", false},
+		{live, "git clean -fd", true},
+		{live, "git clean -n", false},
+		{live, "git rebase -i HEAD~3", true},
+		{live, "git worktree add ../fleet-main main", false},
+		{live, "git commit -m 'switch stuff'", false},
+		{live, "GIT_PAGER=cat git -c color.ui=never switch main", true},
+		{live + "/home/.config", "git switch main", true},
+		{live, "git -C " + other + " switch main", false},
+		{live, "cd " + other + " && git switch main", false},
+		{other, "git -C " + live + " stash", true},
+		{other, "cd " + live + "; git rebase main", true},
+		{other, "git switch main", false},
+		{live, "rig sync && git push", false},
+	} {
+		got := riskyGit(c.command, c.cwd, live, home) != ""
+		if got != c.risky {
+			t.Errorf("riskyGit(%q in %s) = %v, want %v", c.command, c.cwd, got, c.risky)
+		}
+	}
+}
+
+func TestHookClaude(t *testing.T) {
+	live := t.TempDir()
+	st := state{Fleet: live, Branch: "home-desktop-arch"}
+	event := func(tool, cmd string) *strings.Reader {
+		return strings.NewReader(fmt.Sprintf(`{"tool_name":%q,"cwd":%q,"tool_input":{"command":%q}}`, tool, live, cmd))
+	}
+	if reason := hookClaude(event("Bash", "git switch main"), st, t.TempDir()); !strings.Contains(reason, "worktree") {
+		t.Errorf("switching the live checkout should be blocked with advice, got %q", reason)
+	}
+	if reason := hookClaude(event("Bash", "git status"), st, t.TempDir()); reason != "" {
+		t.Errorf("harmless command blocked: %q", reason)
+	}
+	if reason := hookClaude(event("Edit", "git switch main"), st, t.TempDir()); reason != "" {
+		t.Error("only Bash commands are checked")
+	}
+	if reason := hookClaude(strings.NewReader("not json"), st, t.TempDir()); reason != "" {
+		t.Error("unparseable input must be allowed")
+	}
+}
+
+func gitIdentity(t *testing.T) {
+	t.Helper()
+	for k, v := range map[string]string{"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"} {
+		t.Setenv(k, v)
+	}
+}
+
+func TestInstallGitHook(t *testing.T) {
+	gitIdentity(t)
+	f := &Fleet{Root: t.TempDir()}
+	if _, err := git(f.Root, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	path, err := f.installGitHook()
+	if err != nil || path == "" {
+		t.Fatalf("first install: %q %v", path, err)
+	}
+	if path, err := f.installGitHook(); err != nil || path != "" {
+		t.Errorf("reinstalling an unchanged hook should do nothing, got %q %v", path, err)
+	}
+	write(t, path, "#!/bin/sh\necho mine\n")
+	if _, err := f.installGitHook(); err == nil {
+		t.Error("someone else's hook must not be overwritten")
+	}
+}
+
+func TestNewFleet(t *testing.T) {
+	gitIdentity(t)
+	dir := filepath.Join(t.TempDir(), "fleet")
+	if err := cmdNew([]string{dir}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"rig.toml", "README.md", "AGENTS.md", "CLAUDE.md", ".claude/settings.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("missing %s", name)
+		}
+	}
+	if log, err := git(dir, "log", "--oneline"); err != nil || !strings.Contains(log, "Start fleet") {
+		t.Errorf("expected a first commit, got %q %v", log, err)
+	}
+	if err := cmdNew([]string{dir}); err == nil {
+		t.Error("rig new must refuse a folder that isn't empty")
+	}
+	var c Config
+	if _, err := toml.DecodeFile(filepath.Join(dir, "rig.toml"), &c); err != nil || c.Naming.Branch == "" {
+		t.Errorf("template rig.toml should parse: %v", err)
 	}
 }

@@ -25,6 +25,7 @@ func currentVersion() string {
 const usage = `rig - set up a machine from your fleet repo
 
 Usage:
+  rig new <folder>                      start a new fleet repo
   rig init <branch> [--from <branch>]   create a machine branch in the fleet repo
   rig plan                              show what install and apply would change
   rig install [<app>...]                install missing packages, or just these apps (package + configs + setup)
@@ -33,6 +34,7 @@ Usage:
   rig add <path>... [--force]           move files into the fleet and link them back
   rig save <message> [--no-scan]        secret-scan, commit, pull --rebase, push
   rig sync                              pull this branch and merge the fleet's main into it
+  rig guide                             how to work in a fleet safely (for you or your agent)
   rig version                           print rig's version
 
 Flags:
@@ -42,6 +44,9 @@ Flags:
 
 The fleet repo is found via $RIG_FLEET, then the current git repo (if it has a
 rig.toml), then ~/.rig. See README.md for the fleet layout.
+
+On a machine rig has set up, the fleet folder is the live checkout: your
+configs link into it. Never switch its branch; use a git worktree instead.
 `
 
 func main() {
@@ -53,6 +58,8 @@ func main() {
 
 	var err error
 	switch cmd {
+	case "new":
+		err = cmdNew(rest)
 	case "init":
 		err = cmdInit(rest)
 	case "plan":
@@ -69,6 +76,10 @@ func main() {
 		err = cmdSave(rest)
 	case "sync":
 		err = cmdSync(rest)
+	case "guide":
+		err = cmdGuide(rest)
+	case "hook":
+		err = cmdHook(rest)
 	case "version", "--version":
 		fmt.Println("rig", currentVersion())
 	case "help", "-h", "--help":

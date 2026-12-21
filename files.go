@@ -403,11 +403,18 @@ func (b *backup) save(rel, path string) error {
 
 type state struct {
 	Links []string `json:"links"`
+	// Fleet and Branch record the live checkout: the fleet folder (and its
+	// branch) that this home's links point into. The guards in hooks.go use
+	// them to spot risky git commands there.
+	Fleet  string `json:"fleet,omitempty"`
+	Branch string `json:"branch,omitempty"`
 }
 
-func (f *Fleet) loadState() (state, error) {
+func (f *Fleet) loadState() (state, error) { return readState(f.stateDir()) }
+
+func readState(dir string) (state, error) {
 	var st state
-	data, err := os.ReadFile(filepath.Join(f.stateDir(), "state.json"))
+	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return st, nil
 	} else if err != nil {
@@ -424,7 +431,7 @@ func (f *Fleet) recordLinks() error {
 	if err != nil {
 		return err
 	}
-	st := state{Links: []string{}}
+	st := state{Links: []string{}, Fleet: f.Root, Branch: f.Branch}
 	for _, rel := range rels {
 		if f.mode(rel) == "link" {
 			st.Links = append(st.Links, rel)

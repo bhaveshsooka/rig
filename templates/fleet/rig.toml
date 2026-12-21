@@ -1,0 +1,16 @@
+# Conventions for every machine in this fleet. A machine's machine.toml can
+# override any of it. See https://github.com/bhaveshsooka/rig
+
+# Skipped by rig add when adding a folder: backups, logs, sockets, session state.
+ignore = ["*.bak*", "*backups*", "*.log", "*.sock", "__pycache__", "*.pyc"]
+
+[naming]
+# Machine branch names. {host} must be the machine's hostname. {context} must
+# be one of the contexts below. Each {part} is lowercase letters and digits.
+branch = "{context}-{host}-{os}"
+contexts = ["home", "work"]
+
+[dirs]
+# Folders every machine should have, exposed to shells as RIG_DIR_<NAME>.
+# projects = "~/projects"
+# secrets = "~/secrets"

@@ -85,6 +85,11 @@ func cmdApply(args []string) error {
 	if err != nil {
 		return err
 	}
+	if path, err := f.installGitHook(); err != nil {
+		fmt.Println("  ! git hook:", err)
+	} else if path != "" {
+		fmt.Println("  + hook     ", path, "(warns if this checkout leaves the machine's branch)")
+	}
 
 	local, err := f.planLocal()
 	if err != nil {
@@ -157,6 +162,9 @@ func (f *Fleet) applyFiles(actions []Action, force bool) (changed, skipped int, 
 		case skip:
 			fmt.Printf("  ! skipped  %s: %s\n", a.Rel, a.Detail)
 			skipped++
+		case a.Kind == kindConflict:
+			fmt.Printf("  ~ replaced %s (yours is in the backup)\n", a.Rel)
+			changed++
 		default:
 			fmt.Printf("  %s %-8s %s\n", symbol(a.Kind), a.Kind, a.Rel)
 			changed++

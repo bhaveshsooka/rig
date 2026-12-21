@@ -65,7 +65,38 @@ var secretPatterns = []struct {
 	{"Slack token", regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}`)},
 	{"Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)},
 	// Catches BORG_PASSPHRASE="..." and "api_key": "...", but not "$TOKEN".
-	{"secret assignment", regexp.MustCompile(`(?i)(password|passwd|passphrase|secret|token|api[_-]?key)["']?\s*[:=]\s*["']?[^\s"'$]{8,}`)},
+	// The value is checked further by looksRandom.
+	{"secret assignment", regexp.MustCompile(`(?i)(password|passwd|passphrase|secret|token|api[_-]?key)["']?\s*[:=]\s*["']?([^\s"'$]{8,})`)},
+}
+
+// looksRandom filters "secret assignment" hits: real secrets mix letters and
+// digits, while config values such as token = "state_text" are plain words.
+func looksRandom(value string) bool {
+	letter, digit := false, false
+	for _, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+			digit = true
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			letter = true
+		}
+	}
+	return letter && digit
+}
+
+// secretIn returns the kind of secret line seems to contain, or "".
+func secretIn(line string) string {
+	for _, p := range secretPatterns {
+		m := p.re.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if p.name == "secret assignment" && !looksRandom(m[len(m)-1]) {
+			continue
+		}
+		return p.name
+	}
+	return ""
 }
 
 // scanStaged checks the lines being added in the staged diff.
@@ -74,7 +105,8 @@ func scanStaged(dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var findings []string
+	var order []string
+	counts := map[string]int{}
 	file := ""
 	for _, line := range strings.Split(diff, "\n") {
 		if strings.HasPrefix(line, "+++ b/") {
@@ -84,11 +116,20 @@ func scanStaged(dir string) ([]string, error) {
 		if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
 			continue
 		}
-		for _, p := range secretPatterns {
-			if p.re.MatchString(line) {
-				findings = append(findings, fmt.Sprintf("%s: %s", file, p.name))
+		if kind := secretIn(line); kind != "" {
+			key := file + ": " + kind
+			if counts[key] == 0 {
+				order = append(order, key)
 			}
+			counts[key]++
 		}
+	}
+	var findings []string
+	for _, key := range order {
+		if n := counts[key]; n > 1 {
+			key += fmt.Sprintf(" (%d lines)", n)
+		}
+		findings = append(findings, key)
 	}
 	return findings, nil
 }

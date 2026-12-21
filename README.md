@@ -1,0 +1,176 @@
+# rig
+
+Set up a machine from a **fleet repo**: a private git repo with one branch per
+machine, holding that machine's dotfiles and package lists.
+
+rig is only the tool. Your setup lives in your own fleet repo, so nothing
+personal is ever in this one.
+
+- **One branch per machine.** Cloning a machine's branch gives you only that
+  machine's files. A Windows laptop never sees a Linux box's configs.
+- **Plan, then apply.** `rig plan` shows what would change before anything does.
+- **Works on machines that are already set up.** Your existing files are never
+  silently overwritten: rig links, appends a managed block, or shows you what
+  to add yourself, and backs up anything it replaces.
+- **Your conventions, not rig's.** Branch naming, allowed contexts and folder
+  locations are set in your fleet's `rig.toml`.
+
+## Requirements
+
+- Go 1.25 or newer (Arch: `sudo pacman -S go`, Debian/Raspberry Pi OS: `sudo apt install golang`, Windows: `winget install GoLang.Go`)
+- git
+
+## Install
+
+```bash
+go install github.com/bhaveshsooka/rig@latest
+```
+
+Or from a clone:
+
+```bash
+git clone <this repo> && cd rig
+go install .            # puts rig in $(go env GOPATH)/bin, usually ~/go/bin
+```
+
+Make sure `~/go/bin` is on your `PATH`.
+
+To build for another machine from this one: `GOOS=linux GOARCH=arm64 go build`
+(Raspberry Pi) or `GOOS=windows go build`, then copy the binary across.
+
+## The fleet repo
+
+```
+main branch                  shared by every machine
+  rig.toml                   your conventions: naming, contexts, folders
+  README.md
+
+a machine branch             created from main with `rig init`
+  machine.toml               this machine's settings; overrides rig.toml
+  packages.toml              packages to install, per package manager
+  MACHINE.md                 notes: what this machine is, who uses it
+  home/                      mirrors your home folder
+    .zshrc                   -> ~/.zshrc
+    .config/git/config       -> ~/.config/git/config
+```
+
+`main` and the machine branches never contain the same files, so merging
+`main` into a machine (`rig sync`) can't conflict.
+
+### Creating one
+
+```bash
+mkdir fleet && cd fleet
+git init -b main
+$EDITOR rig.toml            # see below
+git add -A && git commit -m "start fleet"
+```
+
+Push it to a **private** remote. rig finds the fleet through `$RIG_FLEET`,
+then the git repo you're standing in (if it has a `rig.toml`), then `~/.rig`.
+
+### rig.toml
+
+```toml
+[naming]
+# Machine branch names. {host} must be the machine's hostname, which stops
+# rig applying one machine's setup to another. {context} must be in the list
+# below. Each {part} is lowercase letters and digits, no hyphens.
+branch = "{context}-{host}-{os}"
+contexts = ["home", "work"]
+
+[dirs]
+# Folders every machine should have. rig creates them, and exposes each as
+# RIG_DIR_<NAME> so configs never hard-code paths.
+projects = "~/projects"
+```
+
+### machine.toml
+
+Everything is optional. Anything here overrides `rig.toml`.
+
+```toml
+[dirs]
+projects = "/mnt/c/projects"
+
+# How files under home/ are applied. The default is "link".
+[files]
+".config/hypr/bindings.conf" = "append"
+".config/Code/User/settings.json" = "print"
+
+# Untracked files this machine needs. rig checks they exist; it never creates them.
+[local]
+required = [".ssh/config.local", ".gitconfig.local"]
+```
+
+### packages.toml
+
+```toml
+pacman = ["git", "neovim", "zsh"]
+aur = ["visual-studio-code-bin"]
+```
+
+Known managers: `pacman`, `aur` (via yay or paru), `apt`, `flatpak`, `winget`.
+Lists for managers a machine doesn't have are skipped.
+
+## How files are applied
+
+| Mode | What rig does | Use it for |
+|---|---|---|
+| `link` (default) | Symlinks `~/<path>` to the fleet's copy, so edits go straight into the repo | Files you own completely |
+| `append` | Adds a marked block to your existing file and leaves the rest alone. Re-running updates the block in place | Files another tool also writes, like a desktop's defaults |
+| `print` | Shows the snippet for you to add by hand | Formats where appending isn't safe, like JSON |
+
+For each file, `rig plan` reports one of:
+
+- `+ link`: the file is missing; rig will create the link
+- `~ relink`: your file is identical to the fleet's; rig swaps it for the link
+- `! conflict`: your file differs. `apply` skips it. Use `rig add --force <path>`
+  to keep yours or `rig apply --force` to take the fleet's
+- `+ append` / `~ update`: rig adds or refreshes its managed block
+- `? manual`: print mode; `apply` shows the snippet
+- `- remove`: a link rig made earlier whose file has left the fleet
+
+Anything rig replaces or modifies is copied first to
+`~/.local/state/rig/backups/<timestamp>/`.
+
+On **Windows**, rig copies files instead of linking them, because symlinks
+need admin rights there. After editing a copied file, run
+`rig add --force <path>` to take it back into the fleet.
+
+## Commands
+
+```
+rig init <branch> [--from <branch>]   create a machine branch (from main, or copy another machine)
+rig plan                              show what apply and install would change
+rig apply [--force]                   link/append configs, create dirs, write the env file
+rig install                           install missing packages
+rig status                            fleet git state and a drift summary
+rig add <path>... [--force]           move files into the fleet and link them back
+rig save "message" [--no-scan]        secret-scan, commit, pull --rebase, push
+rig sync                              pull this branch and merge main into it
+```
+
+`apply`, `install` and `add` refuse to run when the branch isn't named for this
+machine's hostname. Pass `--ignore-host` if you mean it.
+
+## Secrets
+
+Keep secrets out of the fleet. Put them in an untracked local file that a
+tracked config includes (for example `~/.ssh/config` with
+`Include config.local`), list it under `[local] required`, and fill it in by
+hand or from your password manager.
+
+`rig save` scans what you're about to commit for private keys, common token
+formats and literal values assigned to names like `password` or `api_key`, and
+refuses to commit if it finds any.
+
+## Shell setup
+
+`rig apply` writes `~/.config/rig/env.sh` (`env.ps1` on Windows) with
+`RIG_FLEET`, `RIG_MACHINE` and a `RIG_DIR_<NAME>` for each folder. Source it
+from your shell config:
+
+```bash
+[ -f ~/.config/rig/env.sh ] && . ~/.config/rig/env.sh
+```

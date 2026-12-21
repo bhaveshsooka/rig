@@ -1,0 +1,103 @@
+// Command rig sets up a machine from a fleet repo: a private git repo with one
+// branch per machine, holding that machine's dotfiles and package lists.
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+const usage = `rig - set up a machine from your fleet repo
+
+Usage:
+  rig init <branch> [--from <branch>]   create a machine branch in the fleet repo
+  rig plan                              show what apply and install would change
+  rig apply [--force]                   link/append configs, create dirs, write env file
+  rig install                           install missing packages from packages.toml
+  rig status                            fleet git state and a drift summary
+  rig add <path>... [--force]           move files into the fleet and link them back
+  rig save <message> [--no-scan]        secret-scan, commit, pull --rebase, push
+  rig sync                              pull this branch and merge the fleet's main into it
+
+Flags:
+  --force         apply: replace conflicting files (backed up first)
+                  add:   replace the fleet's copy with yours
+  --ignore-host   run even if the branch is not named for this machine's hostname
+
+The fleet repo is found via $RIG_FLEET, then the current git repo (if it has a
+rig.toml), then ~/.rig. See README.md for the fleet layout.
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+	cmd, rest := os.Args[1], os.Args[2:]
+
+	var err error
+	switch cmd {
+	case "init":
+		err = cmdInit(rest)
+	case "plan":
+		err = cmdPlan(rest)
+	case "apply":
+		err = cmdApply(rest)
+	case "install":
+		err = cmdInstall(rest)
+	case "status":
+		err = cmdStatus(rest)
+	case "add":
+		err = cmdAdd(rest)
+	case "save":
+		err = cmdSave(rest)
+	case "sync":
+		err = cmdSync(rest)
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+	default:
+		err = fmt.Errorf("unknown command %q (run: rig help)", cmd)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "rig:", err)
+		os.Exit(1)
+	}
+}
+
+// parseArgs splits raw arguments into positional ones and --flags. Flags may
+// appear anywhere, which the standard flag package does not allow. Boolean
+// flags map to "true"; flags listed in withValue take the next argument.
+func parseArgs(raw []string, allowed []string, withValue []string) (pos []string, flags map[string]string, err error) {
+	flags = map[string]string{}
+	for i := 0; i < len(raw); i++ {
+		a := raw[i]
+		if !strings.HasPrefix(a, "--") {
+			pos = append(pos, a)
+			continue
+		}
+		name := strings.TrimPrefix(a, "--")
+		switch {
+		case contains(withValue, name):
+			if i+1 >= len(raw) {
+				return nil, nil, fmt.Errorf("--%s needs a value", name)
+			}
+			flags[name] = raw[i+1]
+			i++
+		case contains(allowed, name):
+			flags[name] = "true"
+		default:
+			return nil, nil, fmt.Errorf("unknown flag --%s", name)
+		}
+	}
+	return pos, flags, nil
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

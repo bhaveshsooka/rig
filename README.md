@@ -18,7 +18,7 @@ personal is ever in this one.
 ## Requirements
 
 - git
-- Go 1.25 or newer, only to build from source (Arch: `sudo pacman -S go`,
+- Go 1.26 or newer, only to build from source (Arch: `sudo pacman -S go`,
   Debian/Raspberry Pi OS: `sudo apt install golang`, Windows: `winget install GoLang.Go`)
 
 ## Install
@@ -29,7 +29,7 @@ put `rig` (`rig.exe` on Windows) somewhere on your `PATH`. Builds are published
 for Linux (x86-64 and arm64, which covers a 64-bit Raspberry Pi) and Windows.
 `checksums.txt` lists each archive's SHA-256.
 
-Or build it yourself with Go 1.25 or newer:
+Or build it yourself with Go 1.26 or newer:
 
 ```bash
 go install github.com/bhaveshsooka/rig@latest

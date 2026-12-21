@@ -42,8 +42,8 @@ Flags:
                   add:   replace the fleet's copy with yours
   --ignore-host   run even if the branch is not named for this machine's hostname
 
-The fleet repo is found via $RIG_FLEET, then the current git repo (if it has a
-rig.toml), then ~/.rig. See README.md for the fleet layout.
+The fleet repo is the git repo you're in (if it has a rig.toml), else
+$RIG_FLEET, else ~/.rig. See README.md for the fleet layout.
 
 On a machine rig has set up, the fleet folder is the live checkout: your
 configs link into it. Never switch its branch; use a git worktree instead.

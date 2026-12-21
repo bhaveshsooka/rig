@@ -5,8 +5,22 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"strings"
 )
+
+// version is set at build time by scripts/build-release.sh. For go install
+// builds it falls back to the module version Go records in the binary.
+var version = "dev"
+
+func currentVersion() string {
+	if version == "dev" {
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			return info.Main.Version
+		}
+	}
+	return version
+}
 
 const usage = `rig - set up a machine from your fleet repo
 
@@ -19,6 +33,7 @@ Usage:
   rig add <path>... [--force]           move files into the fleet and link them back
   rig save <message> [--no-scan]        secret-scan, commit, pull --rebase, push
   rig sync                              pull this branch and merge the fleet's main into it
+  rig version                           print rig's version
 
 Flags:
   --force         apply, install <app>: replace conflicting files (backed up first)
@@ -54,6 +69,8 @@ func main() {
 		err = cmdSave(rest)
 	case "sync":
 		err = cmdSync(rest)
+	case "version", "--version":
+		fmt.Println("rig", currentVersion())
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:

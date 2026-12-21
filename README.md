@@ -17,26 +17,41 @@ personal is ever in this one.
 
 ## Requirements
 
-- Go 1.25 or newer (Arch: `sudo pacman -S go`, Debian/Raspberry Pi OS: `sudo apt install golang`, Windows: `winget install GoLang.Go`)
 - git
+- Go 1.25 or newer, only to build from source (Arch: `sudo pacman -S go`,
+  Debian/Raspberry Pi OS: `sudo apt install golang`, Windows: `winget install GoLang.Go`)
 
 ## Install
+
+Download the archive for your platform from the
+[releases page](https://github.com/bhaveshsooka/rig/releases), unpack it, and
+put `rig` (`rig.exe` on Windows) somewhere on your `PATH`. Builds are published
+for Linux (x86-64 and arm64, which covers a 64-bit Raspberry Pi) and Windows.
+`checksums.txt` lists each archive's SHA-256.
+
+Or build it yourself with Go 1.25 or newer:
 
 ```bash
 go install github.com/bhaveshsooka/rig@latest
 ```
 
-Or from a clone:
+That puts `rig` in `$(go env GOPATH)/bin`, usually `~/go/bin`.
+
+## Versioning
+
+rig is pre-1.0: expect the fleet format to change between 0.x releases. Each
+release's notes say what changed.
+
+## Releasing
+
+Tag and push. The release workflow tests, builds and publishes:
 
 ```bash
-git clone <this repo> && cd rig
-go install .            # puts rig in $(go env GOPATH)/bin, usually ~/go/bin
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
-Make sure `~/go/bin` is on your `PATH`.
-
-To build for another machine from this one: `GOOS=linux GOARCH=arm64 go build`
-(Raspberry Pi) or `GOOS=windows go build`, then copy the binary across.
+`scripts/build-release.sh v0.1.0` produces the same archives locally in `dist/`.
 
 ## The fleet repo
 

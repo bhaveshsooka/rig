@@ -589,3 +589,78 @@ func TestSetupRunsOnce(t *testing.T) {
 		t.Fatalf("a failed setup should stay pending: %q", got)
 	}
 }
+
+func TestInitInLiveCheckout(t *testing.T) {
+	gitIdentity(t)
+	dir := t.TempDir()
+	fleet := filepath.Join(dir, "fleet")
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("RIG_FLEET", "")
+	if err := cmdNew([]string{fleet}); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(fleet)
+	branchOf := func(path string) string {
+		b, _ := git(path, "branch", "--show-current")
+		return b
+	}
+
+	// Nothing applied yet: the branch is for this machine, so the checkout becomes it.
+	if err := cmdInit([]string{"home-desk-arch"}); err != nil {
+		t.Fatal(err)
+	}
+	if b := branchOf(fleet); b != "home-desk-arch" {
+		t.Fatalf("first init should switch to the new branch, on %q", b)
+	}
+
+	// rig apply has run from here: it's the live checkout.
+	write(t, filepath.Join(dir, "state", "rig", "state.json"), fmt.Sprintf(`{"links":[],"fleet":%q,"branch":"home-desk-arch"}`, fleet))
+
+	if err := cmdInit([]string{"home-laptop-arch"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdInit([]string{"work-laptop-arch", "--from", "home-desk-arch"}); err != nil {
+		t.Fatal(err)
+	}
+	if b := branchOf(fleet); b != "home-desk-arch" {
+		t.Errorf("the live checkout must stay on its branch, on %q", b)
+	}
+	for branch, scaffolded := range map[string]bool{"home-laptop-arch": true, "work-laptop-arch": false} {
+		wt := fleet + "--" + branch
+		if b := branchOf(wt); b != branch {
+			t.Errorf("worktree %s is on %q, want %s", wt, b, branch)
+		}
+		subject, _ := git(wt, "log", "-1", "--format=%s")
+		if got := subject == "init "+branch; got != scaffolded {
+			t.Errorf("%s: last commit %q, scaffold commit expected: %v", branch, subject, scaffolded)
+		}
+		if up, err := git(wt, "rev-parse", "--abbrev-ref", branch+"@{u}"); err == nil {
+			t.Errorf("%s must not track another branch, tracks %s", branch, up)
+		}
+	}
+	if err := cmdInit([]string{"home-laptop-arch"}); err == nil {
+		t.Error("an existing branch must be refused")
+	}
+}
+
+func TestFindFleetRoot(t *testing.T) {
+	gitIdentity(t)
+	live, worktree, elsewhere := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{live, worktree} {
+		if _, err := git(dir, "init", "-q"); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, configFile), "")
+	}
+	t.Setenv("RIG_FLEET", live)
+
+	t.Chdir(filepath.Join(worktree))
+	if got, err := findFleetRoot(); err != nil || !sameDir(got, worktree) {
+		t.Errorf("inside another checkout of the fleet: got %q %v, want %s", got, err, worktree)
+	}
+	t.Chdir(elsewhere)
+	if got, err := findFleetRoot(); err != nil || !sameDir(got, live) {
+		t.Errorf("outside any fleet: got %q %v, want RIG_FLEET %s", got, err, live)
+	}
+}

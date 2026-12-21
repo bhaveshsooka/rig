@@ -48,6 +48,10 @@ type Config struct {
 	// are always skipped.
 	Ignore []string `toml:"ignore"`
 
+	// Services are systemd user units to keep enabled and running, such as
+	// "backup.timer". rig apply enables and starts any that aren't.
+	Services []string `toml:"services"`
+
 	// Apps ties a package to its config files and setup commands, so
 	// rig install <app> can do just that app. See App.
 	Apps map[string]App `toml:"apps"`
@@ -155,6 +159,7 @@ func merge(shared, machine Config) Config {
 	out.Files = mergeMaps(shared.Files, machine.Files)
 	out.Local = mergeMaps(shared.Local, machine.Local)
 	out.Ignore = append(append([]string{}, shared.Ignore...), machine.Ignore...)
+	out.Services = append(append([]string{}, shared.Services...), machine.Services...)
 	out.Apps = map[string]App{}
 	for k, v := range shared.Apps {
 		out.Apps[k] = v

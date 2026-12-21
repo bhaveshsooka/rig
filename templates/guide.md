@@ -84,6 +84,15 @@ with its configs and setup commands: `rig install <app>`. Add an
 `[apps.<app>]` entry only if its config isn't at `.config/<app>`, or it needs
 setup commands (plugins and so on). Setup commands must be safe to re-run.
 
+**Run a background service** (systemd user unit): `rig add` the unit file
+(`~/.config/systemd/user/<name>.service`) and any script it runs, then list the
+unit under `services` in `machine.toml`. `rig apply` enables and starts it.
+List only units meant to be enabled: a service started by a timer or path unit
+is enabled through that timer or path unit, not itself. To turn one off, take it
+out of `services`, then `systemctl --user disable --now <unit>`. systemd also
+deletes the link to the unit file when it disables it; the next `rig apply`
+puts the link back, without enabling it.
+
 **Save changes:** `rig save "message"`. It scans for secrets before committing.
 If it flags something, look at it: move real secrets to a local file. Only
 use `--no-scan` when you've confirmed they're false alarms.

@@ -59,6 +59,7 @@ func cmdPlan(args []string) error {
 		return err
 	}
 	printLocal(local)
+	printServices(f.checkServices())
 	printPackages(pkgs)
 	return nil
 }
@@ -140,6 +141,12 @@ func cmdApply(args []string) error {
 			changed++
 		}
 	}
+	todo, note := f.checkServices()
+	if note != "" {
+		fmt.Println("  ", note)
+	}
+	c, s := startServices(todo)
+	changed, skipped = changed+c, skipped+s
 	printSummary(changed, skipped, b, force)
 	return nil
 }
@@ -623,6 +630,10 @@ func writeScaffold(root, branch string) error {
 # [files]
 # ".bashrc" = "append"                          # managed block inside your own file
 # ".config/Code/User/settings.json" = "print"   # rig shows the snippet; you add it
+
+# systemd user units to keep enabled and running. rig apply enables and starts
+# them; track the unit file under home/.config/systemd/user/.
+# services = ["backup.timer"]
 
 # Untracked files (secrets, employer details), linked from where they're backed up.
 # An empty source means rig only checks the file exists.

@@ -104,7 +104,11 @@ use `--no-scan` when you've confirmed they're false alarms.
 
 **New machine:** `rig init <branch>`, or `rig init <branch> --from <existing>`
 to start as a copy of a similar machine. Branch names follow `[naming]` in
-`rig.toml`; the `{host}` part must be the machine's hostname.
+`rig.toml`; the `{host}` part must be the new machine's hostname. Run on the
+new machine itself (a fresh clone), the checkout switches to the new branch.
+Run in a live checkout (preparing a branch for another machine), rig creates the
+branch in a worktree next to it instead, and says where; edit and `rig save`
+there, then remove the worktree.
 
 ## Ask the user first
 

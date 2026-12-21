@@ -141,7 +141,9 @@ rig version                           print the version
 ```
 
 `apply`, `install` and `add` refuse to run on a branch named for another
-machine. `--ignore-host` overrides that.
+machine. `--ignore-host` overrides that. Run in a live checkout, `rig init`
+creates the new branch in a worktree beside it, so this machine's configs stay
+put.
 
 ## Secrets
 

@@ -573,3 +573,24 @@ func TestInitInLiveCheckout(t *testing.T) {
 		t.Error("an existing branch must be refused")
 	}
 }
+
+func TestFindFleetRoot(t *testing.T) {
+	gitIdentity(t)
+	live, worktree, elsewhere := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{live, worktree} {
+		if _, err := git(dir, "init", "-q"); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, configFile), "")
+	}
+	t.Setenv("RIG_FLEET", live)
+
+	t.Chdir(filepath.Join(worktree))
+	if got, err := findFleetRoot(); err != nil || !sameDir(got, worktree) {
+		t.Errorf("inside another checkout of the fleet: got %q %v, want %s", got, err, worktree)
+	}
+	t.Chdir(elsewhere)
+	if got, err := findFleetRoot(); err != nil || !sameDir(got, live) {
+		t.Errorf("outside any fleet: got %q %v, want RIG_FLEET %s", got, err, live)
+	}
+}

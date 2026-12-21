@@ -50,8 +50,10 @@ rig sync          # in the live checkout, if you changed main
 Put worktrees next to the live checkout, not inside it. Remove them when done:
 git won't check out a branch anywhere else while a worktree holds it.
 
-In a worktree, `rig plan` warns that the branch isn't this machine's, and
-`rig apply`, `install` and `add` refuse to run. That's expected.
+rig works on the fleet folder you're standing in, so in a worktree it works on
+that branch: `rig save` commits and pushes it (with the secret scan), `rig plan`
+warns that the branch isn't this machine's, and `rig apply`, `install` and `add`
+refuse to run. That's expected.
 
 Moving or renaming the live checkout also breaks the links. Afterwards, run
 `rig apply --force` from its new location.

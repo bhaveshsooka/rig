@@ -113,15 +113,18 @@ func loadFleet() (*Fleet, error) {
 	return f, nil
 }
 
-// findFleetRoot looks in $RIG_FLEET, then the current git repo, then ~/.rig.
+// findFleetRoot looks in the git repo you're standing in (if it's a fleet),
+// then $RIG_FLEET, then ~/.rig. The repo you're in comes first because
+// RIG_FLEET is exported in every shell and names the live checkout: checking
+// it first made rig commands run in a worktree act on the live checkout.
 func findFleetRoot() (string, error) {
-	if dir := os.Getenv("RIG_FLEET"); dir != "" {
-		return checkFleetRoot(dir)
-	}
 	if top, err := git(".", "rev-parse", "--show-toplevel"); err == nil {
 		if _, err := os.Stat(filepath.Join(top, configFile)); err == nil {
 			return checkFleetRoot(top)
 		}
+	}
+	if dir := os.Getenv("RIG_FLEET"); dir != "" {
+		return checkFleetRoot(dir)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

@@ -72,6 +72,10 @@ then the git repo you're standing in (if it has a `rig.toml`), then `~/.rig`.
 ### rig.toml
 
 ```toml
+# Patterns rig add skips when you add a folder. Each is matched against every
+# part of the path. .git folders are always skipped.
+ignore = ["*.bak*", "*backups*", "*.log"]
+
 [naming]
 # Machine branch names. {host} must be the machine's hostname, which stops
 # rig applying one machine's setup to another. {context} must be in the list
@@ -83,6 +87,7 @@ contexts = ["home", "work"]
 # Folders every machine should have. rig creates them, and exposes each as
 # RIG_DIR_<NAME> so configs never hard-code paths.
 projects = "~/projects"
+secrets = "~/secrets"
 ```
 
 ### machine.toml
@@ -102,10 +107,25 @@ projects = "/mnt/c/projects"
 ".config/hypr/bindings.conf" = "append"
 ".config/Code/User/settings.json" = "print"
 
-# Untracked files this machine needs. rig checks they exist; it never creates them.
+# Untracked files: secrets, employer details, anything that must never be
+# committed. Each lives somewhere you back up, and rig links it into place.
+# An empty source means rig only checks the file exists.
 [local]
-required = [".ssh/config.local", ".gitconfig.local"]
+".ssh/config.local" = "$RIG_DIR_SECRETS/rig/$RIG_MACHINE/ssh-config.local"
+".gitconfig.local" = ""
+
+# Apps, for rig install <app>. An app's name is its package name, and its
+# files default to .config/<app>. Add an entry only to change that, or to run
+# setup commands (installing plugins, say) after the app is installed.
+[apps.neovim]
+files = [".config/nvim"]
+
+[apps.herdr]
+setup = ["herdr plugin install owner/plugin"]
 ```
+
+Paths in `rig.toml` and `machine.toml` can use `~` and `$VARIABLES`,
+including rig's own: `$RIG_MACHINE`, `$RIG_FLEET` and `$RIG_DIR_<NAME>`.
 
 ### packages.toml
 
@@ -147,13 +167,17 @@ need admin rights there. After editing a copied file, run
 ```
 rig init <branch> [--from <branch>]   create a machine branch (from main, or copy another machine)
 rig plan                              show what install and apply would change
-rig install                           install missing packages
+rig install [<app>...]                install missing packages, or just these apps
 rig apply [--force]                   link/append configs, create dirs, write the env file, set the login shell
 rig status                            fleet git state and a drift summary
 rig add <path>... [--force]           move files into the fleet and link them back
 rig save "message" [--no-scan]        secret-scan, commit, pull --rebase, push
 rig sync                              pull this branch and merge main into it
 ```
+
+`rig install herdr` sets up one app and nothing else: it installs the herdr
+package if it's missing, applies only herdr's files, then runs herdr's setup
+commands. Plain `rig install` runs the setup commands of every app it installs.
 
 On a new machine, run `rig install` before `rig apply`, so things like the
 login shell are installed before rig switches to them.
@@ -163,10 +187,14 @@ machine's hostname. Pass `--ignore-host` if you mean it.
 
 ## Secrets
 
-Keep secrets out of the fleet. Put them in an untracked local file that a
-tracked config includes (for example `~/.ssh/config` with
-`Include config.local`), list it under `[local] required`, and fill it in by
-hand or from your password manager.
+Keep secrets out of the fleet. Put them in an untracked file that a tracked
+config includes (for example `~/.ssh/config` with `Include config.local`),
+keep the real file somewhere you back up, and list it under `[local]`.
+`rig apply` links it into place, and `rig plan` tells you if it's missing.
+`rig add` refuses to add a file listed under `[local]`.
+
+Setting up a new machine, or reinstalling one, is then: restore that
+backed-up folder, clone the fleet, `rig install`, `rig apply`.
 
 `rig save` scans what you're about to commit for private keys, common token
 formats and literal values assigned to names like `password` or `api_key`, and

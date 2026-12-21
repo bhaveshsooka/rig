@@ -54,7 +54,11 @@ func cmdPlan(args []string) error {
 		}
 		fmt.Println()
 	}
-	printLocal(f.missingLocal())
+	local, err := f.planLocal()
+	if err != nil {
+		return err
+	}
+	printLocal(local)
 	printPackages(pkgs)
 	return nil
 }
@@ -77,30 +81,27 @@ func cmdApply(args []string) error {
 		return err
 	}
 
-	b := f.newBackup()
-	changed, skipped := 0, 0
-	for _, a := range actions {
-		// Decide before applying: applying changes what canForce sees.
-		skip := a.Kind == kindConflict && !(force && f.canForce(a))
-		if err := f.applyAction(a, force, b); err != nil {
+	changed, skipped, b, err := f.applyFiles(actions, force)
+	if err != nil {
+		return err
+	}
+
+	local, err := f.planLocal()
+	if err != nil {
+		return err
+	}
+	for _, a := range local {
+		if err := f.applyLocal(a); err != nil {
 			return fmt.Errorf("%s: %w", a.Rel, err)
 		}
-		switch {
-		case a.Kind == kindOK:
-		case a.Kind == kindManual:
-			snippet, _ := os.ReadFile(f.src(a.Rel))
-			fmt.Printf("\nAdd this to ~/%s yourself:\n%s\n", a.Rel, strings.TrimRight(string(snippet), "\n"))
-			skipped++
-		case skip:
-			fmt.Printf("  ! skipped  %s: %s\n", a.Rel, a.Detail)
-			skipped++
-		default:
-			fmt.Printf("  %s %-8s %s\n", symbol(a.Kind), a.Kind, a.Rel)
+		switch a.Kind {
+		case kindLink, kindRelink:
+			fmt.Printf("  + local    %s -> %s\n", a.Rel, a.Source)
 			changed++
+		case kindMissing:
+			fmt.Printf("  ! local    %s: %s\n", a.Rel, a.Detail)
+			skipped++
 		}
-	}
-	if err := f.recordLinks(); err != nil {
-		return err
 	}
 
 	for _, dir := range f.missingDirs() {
@@ -134,8 +135,37 @@ func cmdApply(args []string) error {
 			changed++
 		}
 	}
-	printLocal(f.missingLocal())
+	printSummary(changed, skipped, b, force)
+	return nil
+}
 
+// applyFiles carries out planned file actions, printing each change.
+func (f *Fleet) applyFiles(actions []Action, force bool) (changed, skipped int, b *backup, err error) {
+	b = f.newBackup()
+	for _, a := range actions {
+		// Decide before applying: applying changes what canForce sees.
+		skip := a.Kind == kindConflict && !(force && f.canForce(a))
+		if err := f.applyAction(a, force, b); err != nil {
+			return changed, skipped, b, fmt.Errorf("%s: %w", a.Rel, err)
+		}
+		switch {
+		case a.Kind == kindOK:
+		case a.Kind == kindManual:
+			snippet, _ := os.ReadFile(f.src(a.Rel))
+			fmt.Printf("\nAdd this to ~/%s yourself:\n%s\n", a.Rel, strings.TrimRight(string(snippet), "\n"))
+			skipped++
+		case skip:
+			fmt.Printf("  ! skipped  %s: %s\n", a.Rel, a.Detail)
+			skipped++
+		default:
+			fmt.Printf("  %s %-8s %s\n", symbol(a.Kind), a.Kind, a.Rel)
+			changed++
+		}
+	}
+	return changed, skipped, b, f.recordLinks()
+}
+
+func printSummary(changed, skipped int, b *backup, force bool) {
 	fmt.Printf("\n%d changed, %d need your attention.", changed, skipped)
 	if b.used {
 		fmt.Printf(" Replaced files are backed up in %s", b.dir)
@@ -144,13 +174,12 @@ func cmdApply(args []string) error {
 	if skipped > 0 && !force {
 		fmt.Println("For a conflict: rig add --force <path> keeps your file, rig apply --force takes the fleet's.")
 	}
-	return nil
 }
 
 // --- rig install ---
 
 func cmdInstall(args []string) error {
-	_, flags, err := parseArgs(args, []string{"ignore-host"}, nil)
+	apps, flags, err := parseArgs(args, []string{"force", "ignore-host"}, nil)
 	if err != nil {
 		return err
 	}
@@ -165,9 +194,24 @@ func cmdInstall(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(apps) == 0 {
+		return f.installAll(pkgs)
+	}
+	for _, name := range apps {
+		if err := f.installApp(name, pkgs, flags["force"] == "true"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// installAll installs every missing package, then runs the setup commands of
+// the apps it just installed.
+func (f *Fleet) installAll(pkgs []pkgStatus) error {
 	if len(pkgs) == 0 {
 		fmt.Println("No packages listed in", packageFile)
 	}
+	var installed []string
 	for _, s := range pkgs {
 		switch {
 		case s.bin == "":
@@ -179,8 +223,67 @@ func cmdInstall(args []string) error {
 			if err := s.installMissing(); err != nil {
 				return err
 			}
+			installed = append(installed, s.missing...)
 		}
 	}
+	for _, name := range installed {
+		if err := f.runSetup(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// installApp sets up one app: its package if missing, its config files, then
+// its setup commands. Nothing else in the fleet is touched.
+func (f *Fleet) installApp(name string, pkgs []pkgStatus, force bool) error {
+	fmt.Printf("== %s\n", name)
+	var pkg *pkgStatus
+	for i := range pkgs {
+		if contains(pkgs[i].wanted, name) {
+			pkg = &pkgs[i]
+		}
+	}
+
+	all, err := f.planFiles()
+	if err != nil {
+		return err
+	}
+	paths := f.appPaths(name)
+	var actions []Action
+	for _, a := range all {
+		if belongsTo(a.Rel, paths) {
+			actions = append(actions, a)
+		}
+	}
+	if pkg == nil && len(actions) == 0 {
+		return fmt.Errorf("%s is not in %s and has no files under home/%s; add it to [apps] in %s if its files live elsewhere",
+			name, packageFile, strings.Join(paths, ", home/"), machineFile)
+	}
+
+	switch {
+	case pkg == nil:
+		fmt.Println("  no package listed; configs only")
+	case pkg.bin == "":
+		return fmt.Errorf("%s is listed under %s, which isn't on this machine", name, pkg.manager.name)
+	case contains(pkg.missing, name):
+		one := *pkg
+		one.missing = []string{name}
+		if err := one.installMissing(); err != nil {
+			return err
+		}
+	default:
+		fmt.Println("  package already installed")
+	}
+
+	changed, skipped, b, err := f.applyFiles(actions, force)
+	if err != nil {
+		return err
+	}
+	if err := f.runSetup(name); err != nil {
+		return err
+	}
+	printSummary(changed, skipped, b, force)
 	return nil
 }
 
@@ -235,8 +338,12 @@ func cmdStatus(args []string) error {
 	} else {
 		fmt.Printf("  all %d file(s) in place\n", len(actions))
 	}
-	if missing := f.missingLocal(); len(missing) > 0 {
-		fmt.Printf("  %d local file(s) missing; run rig plan\n", len(missing))
+	local, err := f.planLocal()
+	if err != nil {
+		return err
+	}
+	if n := localMissing(local); n > 0 {
+		fmt.Printf("  %d local file(s) need attention; run rig plan\n", n)
 	}
 	return nil
 }
@@ -296,12 +403,24 @@ func (f *Fleet) filesToAdd(path string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
 		r, err := filepath.Rel(f.Home, p)
 		if err != nil {
 			return err
+		}
+		// Inside a folder, skip .git and anything matching the ignore list. A
+		// file you name directly is always added.
+		if p != abs && ignored(r, f.Config.Ignore) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if _, isLocal := f.Config.Local[filepath.ToSlash(r)]; isLocal && p != abs {
+			fmt.Println("  - skipped  ", filepath.ToSlash(r), "(listed under [local])")
+			return nil
 		}
 		rels = append(rels, filepath.ToSlash(r))
 		return nil
@@ -314,6 +433,9 @@ func (f *Fleet) filesToAdd(path string) ([]string, error) {
 
 // addFile copies a file into the fleet's home/ and puts a link in its place.
 func (f *Fleet) addFile(rel string, force bool) error {
+	if src, isLocal := f.Config.Local[rel]; isLocal {
+		return fmt.Errorf("listed under [local], so it must not be committed; keep it at %s", f.expand(src))
+	}
 	if m := f.mode(rel); m != "link" {
 		return fmt.Errorf("set to %q in %s; edit the fleet's copy directly", m, machineFile)
 	}
@@ -481,12 +603,20 @@ func writeScaffold(root, branch string) error {
 
 # How files under home/ are applied. The default is "link".
 # [files]
-# ".config/hypr/bindings.conf" = "append"   # managed block inside your own file
-# ".config/Code/User/settings.json" = "print" # rig shows the snippet; you add it
+# ".bashrc" = "append"                          # managed block inside your own file
+# ".config/Code/User/settings.json" = "print"   # rig shows the snippet; you add it
 
-# Untracked files this machine needs (secrets, employer details). rig checks they exist.
+# Untracked files (secrets, employer details), linked from where they're backed up.
+# An empty source means rig only checks the file exists.
 # [local]
-# required = [".ssh/config.local", ".gitconfig.local"]
+# ".ssh/config.local" = "$RIG_DIR_SECRETS/rig/$RIG_MACHINE/ssh-config.local"
+
+# Apps for rig install <app>. Only needed when the config isn't at .config/<app>,
+# or the app needs setup commands (plugins and so on) after it's installed.
+# [apps.neovim]
+# files = [".config/nvim"]
+# [apps.herdr]
+# setup = ["herdr plugin install owner/plugin"]
 `,
 		packageFile: `# Packages for this machine, one list per package manager.
 # Known managers: ` + strings.Join(managerNames(), ", ") + `
@@ -542,13 +672,22 @@ func printFiles(actions []Action) {
 	}
 }
 
-func printLocal(missing []string) {
-	if len(missing) == 0 {
+func printLocal(actions []localAction) {
+	var lines []string
+	for _, a := range actions {
+		switch a.Kind {
+		case kindLink, kindRelink:
+			lines = append(lines, fmt.Sprintf("  + link     %s  (from %s)", a.Rel, a.Source))
+		case kindMissing:
+			lines = append(lines, fmt.Sprintf("  ! missing  %s  (%s)", a.Rel, a.Detail))
+		}
+	}
+	if len(lines) == 0 {
 		return
 	}
-	fmt.Println("\nLocal files (untracked; create them yourself)")
-	for _, rel := range missing {
-		fmt.Println("  ! missing  ", rel)
+	fmt.Println("\nLocal files (untracked)")
+	for _, l := range lines {
+		fmt.Println(l)
 	}
 }
 

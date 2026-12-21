@@ -36,11 +36,30 @@ type Config struct {
 	// snippet for you to add by hand). Keys are paths relative to home/.
 	Files map[string]string `toml:"files"`
 
-	// Local lists untracked files this machine expects, such as secrets or
-	// employer details that must never be committed. rig only checks they exist.
-	Local struct {
-		Required []string `toml:"required"`
-	} `toml:"local"`
+	// Local maps untracked files (secrets, employer details, anything that must
+	// never be committed) to where they really live, e.g. a backed-up secrets
+	// folder: ".ssh/config.local" = "$RIG_DIR_SECRETS/rig/$RIG_MACHINE/ssh-config.local".
+	// rig links them into place. An empty source means rig only checks the
+	// file exists.
+	Local map[string]string `toml:"local"`
+
+	// Ignore lists name patterns rig add skips when walking a folder, such as
+	// "*.bak*" or "*.log". A pattern matches any part of the path. .git folders
+	// are always skipped.
+	Ignore []string `toml:"ignore"`
+
+	// Apps ties a package to its config files and setup commands, so
+	// rig install <app> can do just that app. See App.
+	Apps map[string]App `toml:"apps"`
+}
+
+// App describes one app for rig install <app>. Both fields are optional.
+type App struct {
+	// Files are the app's paths under home/. The default is .config/<app>.
+	Files []string `toml:"files"`
+	// Setup commands run after rig installs the app, e.g. installing its
+	// plugins. They should be safe to run again.
+	Setup []string `toml:"setup"`
 }
 
 // Fleet is a loaded fleet repo, checked out on this machine's branch.
@@ -134,7 +153,15 @@ func merge(shared, machine Config) Config {
 	}
 	out.Dirs = mergeMaps(shared.Dirs, machine.Dirs)
 	out.Files = mergeMaps(shared.Files, machine.Files)
-	out.Local.Required = append(append([]string{}, shared.Local.Required...), machine.Local.Required...)
+	out.Local = mergeMaps(shared.Local, machine.Local)
+	out.Ignore = append(append([]string{}, shared.Ignore...), machine.Ignore...)
+	out.Apps = map[string]App{}
+	for k, v := range shared.Apps {
+		out.Apps[k] = v
+	}
+	for k, v := range machine.Apps {
+		out.Apps[k] = v
+	}
 	return out
 }
 
@@ -220,12 +247,35 @@ func (f *Fleet) checkMachine(ignoreHost bool) error {
 	return nil
 }
 
-// expand resolves a leading ~ and environment variables in a configured path.
+// expand resolves a leading ~ and $VARIABLES in a configured path. rig's own
+// variables (RIG_MACHINE, RIG_DIR_SECRETS, ...) work even before your shell
+// has loaded the env file.
 func (f *Fleet) expand(path string) string {
+	vars := f.rigVars()
+	return expandWith(f.Home, path, func(name string) string {
+		if v, ok := vars[name]; ok {
+			return v
+		}
+		return os.Getenv(name)
+	})
+}
+
+func expandWith(home, path string, lookup func(string) string) string {
 	if path == "~" || strings.HasPrefix(path, "~/") {
-		path = filepath.Join(f.Home, strings.TrimPrefix(path, "~"))
+		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
 	}
-	return os.ExpandEnv(path)
+	return os.Expand(path, lookup)
+}
+
+// rigVars are the variables rig exposes: in the env file, and in paths
+// written in rig.toml and machine.toml.
+func (f *Fleet) rigVars() map[string]string {
+	vars := map[string]string{"RIG_FLEET": f.Root, "RIG_MACHINE": f.Branch}
+	for name, dir := range f.Config.Dirs {
+		// Dirs may use ~ and ordinary environment variables, not each other.
+		vars["RIG_DIR_"+envName(name)] = expandWith(f.Home, dir, os.Getenv)
+	}
+	return vars
 }
 
 // stateDir holds rig's own bookkeeping: what it linked, and backups.

@@ -13,7 +13,7 @@ const usage = `rig - set up a machine from your fleet repo
 Usage:
   rig init <branch> [--from <branch>]   create a machine branch in the fleet repo
   rig plan                              show what install and apply would change
-  rig install                           install missing packages from packages.toml
+  rig install [<app>...]                install missing packages, or just these apps (package + configs + setup)
   rig apply [--force]                   link/append configs, create dirs, write env file, set login shell
   rig status                            fleet git state and a drift summary
   rig add <path>... [--force]           move files into the fleet and link them back
@@ -21,7 +21,7 @@ Usage:
   rig sync                              pull this branch and merge the fleet's main into it
 
 Flags:
-  --force         apply: replace conflicting files (backed up first)
+  --force         apply, install <app>: replace conflicting files (backed up first)
                   add:   replace the fleet's copy with yours
   --ignore-host   run even if the branch is not named for this machine's hostname
 

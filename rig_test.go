@@ -232,3 +232,81 @@ func TestShellCheck(t *testing.T) {
 		t.Error("changing to a shell that isn't installed should fail before running chsh")
 	}
 }
+
+func TestIgnored(t *testing.T) {
+	patterns := []string{"*.bak*", "*backups*", "*.log", "session*"}
+	for rel, want := range map[string]bool{
+		".config/herdr/config.toml":               false,
+		".config/herdr/config.toml.bak.20261123":  true,
+		".config/fastfetch/fastfetch_backups/x":   true,
+		".config/herdr/herdr-server.log":          true,
+		".config/herdr/session-snapshots/s1.json": true,
+		".config/logiops/.git/HEAD":               true,
+		".config/nvim/lua/plugins/example.lua":    false,
+	} {
+		if got := ignored(rel, patterns); got != want {
+			t.Errorf("ignored(%q) = %v, want %v", rel, got, want)
+		}
+	}
+}
+
+func TestBelongsTo(t *testing.T) {
+	paths := []string{".config/herdr", ".zshrc"}
+	for rel, want := range map[string]bool{
+		".config/herdr/config.toml": true,
+		".config/herdr":             true,
+		".config/herdr-other/x":     false,
+		".zshrc":                    true,
+		".zshrc.local":              false,
+	} {
+		if got := belongsTo(rel, paths); got != want {
+			t.Errorf("belongsTo(%q) = %v, want %v", rel, got, want)
+		}
+	}
+}
+
+func TestLocalFiles(t *testing.T) {
+	f := testFleet(t, nil)
+	secrets := filepath.Join(filepath.Dir(f.Home), "secrets")
+	f.Config.Dirs = map[string]string{"secrets": secrets}
+	f.Config.Local = map[string]string{
+		".ssh/config.local":   "$RIG_DIR_SECRETS/rig/$RIG_MACHINE/ssh-config.local",
+		".gitconfig.local":    "",
+		".config/x/token":     "$RIG_DIR_SECRETS/token",
+		".config/y/only-here": "$RIG_DIR_SECRETS/only-here",
+	}
+	write(t, filepath.Join(secrets, "rig", f.Branch, "ssh-config.local"), "Host work\n")
+	write(t, f.dst(".config/y/only-here"), "x")
+
+	kinds := func() map[string]string {
+		actions, err := f.planLocal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, a := range actions {
+			out[a.Rel] = a.Kind
+			if err := f.applyLocal(a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	got := kinds()
+	for rel, want := range map[string]string{
+		".ssh/config.local":   kindLink,    // source exists, so it gets linked
+		".gitconfig.local":    kindMissing, // check-only and absent
+		".config/x/token":     kindMissing, // nowhere at all
+		".config/y/only-here": kindMissing, // exists, but not backed up yet
+	} {
+		if got[rel] != want {
+			t.Errorf("%s: %s, want %s", rel, got[rel], want)
+		}
+	}
+	if got := kinds(); got[".ssh/config.local"] != kindOK {
+		t.Errorf("after applying, the link should be ok, got %s", got[".ssh/config.local"])
+	}
+	if err := f.addFile(".ssh/config.local", false); err == nil {
+		t.Error("rig add must refuse files listed under [local]")
+	}
+}

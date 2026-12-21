@@ -445,15 +445,15 @@ func (f *Fleet) recordLinks() error {
 // envFile is the generated file your shell sources, exposing the fleet's
 // dirs as RIG_DIR_<NAME> so configs never hard-code paths.
 func (f *Fleet) envFile() (path, content string) {
-	keys := make([]string, 0, len(f.Config.Dirs))
-	for k := range f.Config.Dirs {
-		keys = append(keys, k)
+	all := f.rigVars()
+	names := make([]string, 0, len(all))
+	for name := range all {
+		names = append(names, name)
 	}
-	sort.Strings(keys)
-
-	vars := [][2]string{{"RIG_FLEET", f.Root}, {"RIG_MACHINE", f.Branch}}
-	for _, k := range keys {
-		vars = append(vars, [2]string{"RIG_DIR_" + envName(k), f.expand(f.Config.Dirs[k])})
+	sort.Strings(names)
+	var vars [][2]string
+	for _, name := range names {
+		vars = append(vars, [2]string{name, all[name]})
 	}
 
 	var b strings.Builder
@@ -499,15 +499,5 @@ func (f *Fleet) missingDirs() []string {
 		}
 	}
 	sort.Strings(missing)
-	return missing
-}
-
-func (f *Fleet) missingLocal() []string {
-	var missing []string
-	for _, rel := range f.Config.Local.Required {
-		if _, err := os.Stat(f.dst(rel)); errors.Is(err, fs.ErrNotExist) {
-			missing = append(missing, rel)
-		}
-	}
 	return missing
 }

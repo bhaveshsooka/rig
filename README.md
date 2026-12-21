@@ -108,6 +108,11 @@ files = [".config/nvim"]              # default: .config/<app>
 setup = ["nvim --headless '+Lazy! sync' +qa"]
 ```
 
+Setup commands run once per machine: `rig install` runs any that haven't run
+here yet, or have changed since, even for an app that came with the OS. rig
+remembers each one in its state, and `rig plan` lists the ones still to run.
+Write them so running them again does no harm.
+
 **`packages.toml`**: lists for `pacman`, `aur` (via yay or paru), `apt`,
 `flatpak` and `winget`. Lists for managers a machine doesn't have are skipped.
 

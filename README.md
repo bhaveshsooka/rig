@@ -95,6 +95,7 @@ secrets = "~/secrets"
 
 ```toml
 shell = "zsh"                         # rig apply makes this the login shell
+services = ["backup.timer"]           # systemd user units rig apply enables and starts
 
 [files]                               # files that aren't the default, link
 ".zshrc" = "append"
@@ -130,7 +131,7 @@ rig new <folder>                      start a new fleet repo
 rig init <branch> [--from <branch>]   create a machine branch
 rig plan                              show what install and apply would change
 rig install [<app>...]                install missing packages, or one app with its files and setup
-rig apply [--force]                   put config files in place, create folders, set the shell
+rig apply [--force]                   put config files in place, create folders, set the shell, start services
 rig status                            fleet git state and drift
 rig add <path>... [--force]           move files into the fleet and link them back
 rig save "message" [--no-scan]        scan for secrets, commit, push

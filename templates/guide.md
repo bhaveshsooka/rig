@@ -82,7 +82,11 @@ into place. Tracked configs include it, e.g. `Include config.local` in
 (`pacman`, `aur`, `apt`, `flatpak`, `winget`), then `rig install`. For one app
 with its configs and setup commands: `rig install <app>`. Add an
 `[apps.<app>]` entry only if its config isn't at `.config/<app>`, or it needs
-setup commands (plugins and so on). Setup commands must be safe to re-run.
+setup commands (plugins and so on). Plain `rig install` runs each app's setup
+once per machine, and again whenever its commands change, so an app that came
+with the OS still gets its plugins; `rig plan` lists setups still to run. Setup
+commands must be safe to re-run: guard slow or one-time steps, e.g.
+`[ -d ~/.oh-my-zsh ] || <installer>`.
 
 **Run a background service** (systemd user unit): `rig add` the unit file
 (`~/.config/systemd/user/<name>.service`) and any script it runs, then list the

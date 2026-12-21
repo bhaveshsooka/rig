@@ -519,3 +519,73 @@ func TestServices(t *testing.T) {
 		t.Errorf("without systemd: todo %v, note %q", todo, note)
 	}
 }
+
+func TestSetupRunsOnce(t *testing.T) {
+	f := testFleet(t, map[string]string{".bashrc": "x"})
+	log := filepath.Join(t.TempDir(), "ran")
+	f.Config.Apps = map[string]App{
+		"tool":    {Setup: []string{"echo tool >> " + log}},
+		"gui":     {Setup: []string{"echo gui >> " + log}},
+		"configs": {Files: []string{".bashrc"}},
+	}
+	ran := func() string {
+		data, _ := os.ReadFile(log)
+		return string(data)
+	}
+	pending := func(pkgs []pkgStatus) string {
+		todo, err := f.pendingSetups(pkgs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range todo {
+			out = append(out, fmt.Sprintf("%s changed=%v waiting=%v", c.app, c.changed, c.waiting))
+		}
+		return strings.Join(out, "; ")
+	}
+
+	if got, want := pending(nil), "gui changed=false waiting=false; tool changed=false waiting=false"; got != want {
+		t.Fatalf("pending on a new machine = %q, want %q", got, want)
+	}
+	notYet := []pkgStatus{{manager: &managers[0], bin: "x", wanted: []string{"gui"}, missing: []string{"gui"}}}
+	if got := pending(notYet); !strings.Contains(got, "gui changed=false waiting=true") {
+		t.Fatalf("an app whose package is missing should wait: %q", got)
+	}
+
+	if err := f.installAll(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.installAll(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(); got != "gui\ntool\n" {
+		t.Fatalf("two rig installs ran %q, want each setup once", got)
+	}
+
+	// rig apply rewrites the state; the setup record must survive it.
+	if err := f.recordLinks(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pending(nil); got != "" {
+		t.Fatalf("pending after apply = %q, want none", got)
+	}
+
+	f.Config.Apps["tool"] = App{Setup: []string{"echo tool2 >> " + log}}
+	if got := pending(nil); got != "tool changed=true waiting=false" {
+		t.Fatalf("pending after a command changed = %q", got)
+	}
+	if err := f.installAll(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(); got != "gui\ntool\ntool2\n" {
+		t.Fatalf("changed setup ran %q", got)
+	}
+
+	f.Config.Apps["broken"] = App{Setup: []string{"false"}}
+	if err := f.installAll(nil); err == nil {
+		t.Fatal("a failing setup should fail rig install")
+	}
+	if got := pending(nil); got != "broken changed=false waiting=false" {
+		t.Fatalf("a failed setup should stay pending: %q", got)
+	}
+}

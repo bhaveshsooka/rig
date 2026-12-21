@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -61,6 +62,11 @@ func cmdPlan(args []string) error {
 	printLocal(local)
 	printServices(f.checkServices())
 	printPackages(pkgs)
+	setups, err := f.pendingSetups(pkgs)
+	if err != nil {
+		return err
+	}
+	printSetups(setups)
 	return nil
 }
 
@@ -221,7 +227,8 @@ func cmdInstall(args []string) error {
 }
 
 // installAll installs every missing package, then runs the setup commands of
-// the apps it just installed.
+// the apps it just installed and of any app whose setup hasn't run on this
+// machine yet, or has changed since (see pendingSetups).
 func (f *Fleet) installAll(pkgs []pkgStatus) error {
 	if len(pkgs) == 0 {
 		fmt.Println("No packages listed in", packageFile)
@@ -241,7 +248,36 @@ func (f *Fleet) installAll(pkgs []pkgStatus) error {
 			installed = append(installed, s.missing...)
 		}
 	}
+	if len(installed) > 0 {
+		var err error
+		if pkgs, err = f.packageStatus(); err != nil {
+			return err
+		}
+	}
+	todo, err := f.pendingSetups(pkgs)
+	if err != nil {
+		return err
+	}
+	run := map[string]bool{}
 	for _, name := range installed {
+		run[name] = true
+	}
+	for _, c := range todo {
+		if c.waiting {
+			fmt.Printf("%s setup: skipped, its package isn't installed\n", c.app)
+			continue
+		}
+		run[c.app] = true
+	}
+	var names []string
+	for name := range run {
+		if len(f.Config.Apps[name].Setup) > 0 {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Printf("== %s setup\n", name)
 		if err := f.runSetup(name); err != nil {
 			return err
 		}
@@ -641,7 +677,8 @@ func writeScaffold(root, branch string) error {
 # ".ssh/config.local" = "$RIG_DIR_SECRETS/rig/$RIG_MACHINE/ssh-config.local"
 
 # Apps for rig install <app>. Only needed when the config isn't at .config/<app>,
-# or the app needs setup commands (plugins and so on) after it's installed.
+# or the app needs setup commands (plugins and so on). rig install runs each
+# app's setup once per machine, and again if the commands change.
 # [apps.neovim]
 # files = [".config/nvim"]
 # [apps.herdr]

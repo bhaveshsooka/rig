@@ -61,8 +61,8 @@ type Config struct {
 type App struct {
 	// Files are the app's paths under home/. The default is .config/<app>.
 	Files []string `toml:"files"`
-	// Setup commands run after rig installs the app, e.g. installing its
-	// plugins. They should be safe to run again.
+	// Setup commands, e.g. installing its plugins. rig install runs them once
+	// per machine, and again when they change. They should be safe to rerun.
 	Setup []string `toml:"setup"`
 }
 

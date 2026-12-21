@@ -408,6 +408,10 @@ type state struct {
 	// them to spot risky git commands there.
 	Fleet  string `json:"fleet,omitempty"`
 	Branch string `json:"branch,omitempty"`
+	// Setup records, per app, a fingerprint of the setup commands that last
+	// ran to the end on this machine, so rig install runs each setup once and
+	// again only when its commands change. See pendingSetups.
+	Setup map[string]string `json:"setup,omitempty"`
 }
 
 func (f *Fleet) loadState() (state, error) { return readState(f.stateDir()) }
@@ -431,12 +435,20 @@ func (f *Fleet) recordLinks() error {
 	if err != nil {
 		return err
 	}
-	st := state{Links: []string{}, Fleet: f.Root, Branch: f.Branch}
+	st, err := f.loadState()
+	if err != nil {
+		return err
+	}
+	st.Links, st.Fleet, st.Branch = []string{}, f.Root, f.Branch
 	for _, rel := range rels {
 		if f.mode(rel) == "link" {
 			st.Links = append(st.Links, rel)
 		}
 	}
+	return f.saveState(st)
+}
+
+func (f *Fleet) saveState(st state) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err

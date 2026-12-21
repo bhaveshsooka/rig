@@ -577,33 +577,30 @@ func cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if dirty, _ := git(f.Root, "status", "--porcelain"); dirty != "" {
-		return errors.New("the fleet has uncommitted changes; save or discard them first")
-	}
 	if _, err := git(f.Root, "rev-parse", "--verify", "refs/heads/"+branch); err == nil {
 		return fmt.Errorf("branch %s already exists", branch)
 	}
-
 	base := from
 	if base == "" {
 		base = "main"
 	}
-	if _, err := git(f.Root, "switch", "-c", branch, base); err != nil {
+	if f.isLiveCheckout() {
+		return f.initInWorktree(branch, base, from == "")
+	}
+
+	// Not set up by rig yet, so this checkout becomes the new branch: you're
+	// creating the branch for this machine.
+	if dirty, _ := git(f.Root, "status", "--porcelain"); dirty != "" {
+		return errors.New("the fleet has uncommitted changes; save or discard them first")
+	}
+	if _, err := git(f.Root, "switch", "--no-track", "-c", branch, base); err != nil {
 		return err
 	}
 	fmt.Printf("Created %s from %s\n", branch, base)
-
 	if from == "" {
-		if err := writeScaffold(f.Root, branch); err != nil {
+		if err := commitScaffold(f.Root, branch); err != nil {
 			return err
 		}
-		if _, err := git(f.Root, "add", "-A"); err != nil {
-			return err
-		}
-		if _, err := git(f.Root, "commit", "-m", "init "+branch); err != nil {
-			return err
-		}
-		fmt.Printf("Added %s, %s and %s\n", machineFile, packageFile, notesFile)
 	}
 
 	if host, has := values["host"]; has {
@@ -612,6 +609,53 @@ func cmdInit(args []string) error {
 		}
 	}
 	fmt.Println("Next: rig add <files>, list packages in", packageFile+", then rig save \"message\".")
+	return nil
+}
+
+// isLiveCheckout reports whether rig has applied this machine's configs from
+// this fleet folder, so that its files are behind live links.
+func (f *Fleet) isLiveCheckout() bool {
+	st, err := f.loadState()
+	return err == nil && st.Fleet != "" && sameDir(st.Fleet, f.Root)
+}
+
+// initInWorktree creates a branch for another machine without touching the
+// live checkout: switching it would swap this machine's configs for the new
+// branch's. The branch gets its own worktree next to the live checkout.
+func (f *Fleet) initInWorktree(branch, base string, scaffold bool) error {
+	path := f.Root + "--" + branch
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%s already exists; remove it or pick another branch name", path)
+	}
+	if _, err := git(f.Root, "worktree", "add", "--no-track", "-b", branch, path, base); err != nil {
+		return err
+	}
+	fmt.Printf("Created %s from %s in a worktree, so this machine's live checkout stays as it is:\n  %s\n", branch, base, path)
+	if scaffold {
+		if err := commitScaffold(path, branch); err != nil {
+			return err
+		}
+	}
+	fmt.Printf(`
+Edit the new machine's files there, and save from inside the worktree with
+rig save "message" (it pushes the new branch). When you're done:
+  git -C %s worktree remove %s
+On the new machine: clone the fleet, git switch %s, rig plan, rig install, rig apply.
+`, f.Root, path, branch)
+	return nil
+}
+
+func commitScaffold(root, branch string) error {
+	if err := writeScaffold(root, branch); err != nil {
+		return err
+	}
+	if _, err := git(root, "add", "-A"); err != nil {
+		return err
+	}
+	if _, err := git(root, "commit", "-m", "init "+branch); err != nil {
+		return err
+	}
+	fmt.Printf("Added %s, %s and %s\n", machineFile, packageFile, notesFile)
 	return nil
 }
 

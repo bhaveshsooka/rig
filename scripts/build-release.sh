@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build rig for every supported platform into dist/, plus checksums.
-# Used by the release workflow; also runs locally.
+# Used by the release workflow; also runs locally. Symbols are kept so
+# vulnerability scanners (govulncheck -mode=binary) can see what is inside.
 #
 #   scripts/build-release.sh v0.1.0
 set -eu
@@ -19,7 +20,7 @@ for target in $targets; do
 
   mkdir "dist/$name"
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
-    go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/$name/$exe" .
+    go build -trimpath -ldflags "-X main.version=$version" -o "dist/$name/$exe" .
   cp README.md LICENSE "dist/$name/"
 
   if [ "$os" = windows ]; then

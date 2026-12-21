@@ -1,271 +1,181 @@
 # rig
 
-Set up a machine from a **fleet repo**: a private git repo with one branch per
-machine, holding that machine's dotfiles and package lists.
+Set up your machines from a **fleet**: a private git repo with one branch per
+machine, holding that machine's dotfiles and package lists. rig is only the
+tool; your setup lives in your own fleet.
 
-rig is only the tool. Your setup lives in your own fleet repo, so nothing
-personal is ever in this one.
-
-- **One branch per machine.** Cloning a machine's branch gives you only that
-  machine's files. A Windows laptop never sees a Linux box's configs.
-- **Plan, then apply.** `rig plan` shows what would change before anything does.
-- **Works on machines that are already set up.** Your existing files are never
-  silently overwritten: rig links, appends a managed block, or shows you what
-  to add yourself, and backs up anything it replaces.
-- **Your conventions, not rig's.** Branch naming, allowed contexts and folder
-  locations are set in your fleet's `rig.toml`.
-
-## Requirements
-
-- git
-- Go 1.26 or newer, only to build from source (Arch: `sudo pacman -S go`,
-  Debian/Raspberry Pi OS: `sudo apt install golang`, Windows: `winget install GoLang.Go`)
+- **One branch per machine.** A Windows laptop never sees a Linux box's files.
+- **Plan, then apply.** `rig plan` shows every change before anything happens.
+- **Safe on machines already in use.** rig never silently overwrites a file,
+  and backs up anything it replaces.
+- **Your conventions.** Branch names and folder locations are set in your fleet.
 
 ## Install
 
 Download the archive for your platform from the
-[releases page](https://github.com/bhaveshsooka/rig/releases), unpack it, and
-put `rig` (`rig.exe` on Windows) somewhere on your `PATH`. Builds are published
-for Linux (x86-64 and arm64, which covers a 64-bit Raspberry Pi) and Windows.
-`checksums.txt` lists each archive's SHA-256.
-
-Or build it yourself with Go 1.26 or newer:
+[releases page](https://github.com/bhaveshsooka/rig/releases) (Linux x86-64 and
+arm64, Windows; SHA-256 sums in `checksums.txt`), unpack it and put `rig` on
+your `PATH`. Or build it with Go 1.26 or newer:
 
 ```bash
 go install github.com/bhaveshsooka/rig@latest
 ```
 
-That puts `rig` in `$(go env GOPATH)/bin`, usually `~/go/bin`.
+rig also needs git.
 
-## Versioning
+## Quick start
 
-rig is pre-1.0: expect the fleet format to change between 0.x releases. Each
-release's notes say what changed.
-
-## Releasing
-
-Tag and push. The release workflow tests, builds and publishes:
+Start a fleet, then capture the machine you're on:
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+rig new ~/fleet && cd ~/fleet     # edit rig.toml, then push to a PRIVATE remote
+rig init home-desktop-arch        # this machine's branch: {context}-{hostname}-{os}
+rig add ~/.zshrc ~/.config/nvim   # move files into the fleet and link them back
+rig save "Add zsh and nvim"       # scan for secrets, commit, push
 ```
 
-`scripts/build-release.sh v0.1.0` produces the same archives locally in `dist/`.
-
-## The fleet repo
-
-```
-main branch                  shared by every machine
-  rig.toml                   your conventions: naming, contexts, folders
-  README.md
-
-a machine branch             created from main with `rig init`
-  machine.toml               this machine's settings; overrides rig.toml
-  packages.toml              packages to install, per package manager
-  MACHINE.md                 notes: what this machine is, who uses it
-  home/                      mirrors your home folder
-    .zshrc                   -> ~/.zshrc
-    .config/git/config       -> ~/.config/git/config
-```
-
-`main` and the machine branches never contain the same files, so merging
-`main` into a machine (`rig sync`) can't conflict.
-
-### Creating one
+On another machine, or after a reinstall:
 
 ```bash
-rig new ~/fleet             # rig.toml, README, AGENTS.md, CLAUDE.md, first commit
-cd ~/fleet && $EDITOR rig.toml
+git clone <your fleet> ~/.rig && cd ~/.rig
+git switch home-laptop-arch       # or: rig init <branch> --from <similar machine>
+rig plan                          # see what would change
+rig install                       # install missing packages
+rig apply                         # put config files in place
 ```
 
-Push it to a **private** remote. rig finds the fleet through `$RIG_FLEET`,
-then the git repo you're standing in (if it has a `rig.toml`), then `~/.rig`.
+## How it works
 
-### rig.toml
+```
+main                    shared by every machine
+  rig.toml              your conventions: naming, folders, ignore list
+<machine branch>        one per machine
+  home/                 mirrors your home folder: home/.zshrc is ~/.zshrc
+  machine.toml          this machine's settings
+  packages.toml         packages to install
+  MACHINE.md            notes about the machine
+```
+
+`main` and the machine branches never share files, so merging main into a
+machine (`rig sync`) can't conflict. A branch name must include the machine's
+hostname, which stops rig applying one machine's setup to another.
+
+Each file is applied in one of three modes:
+
+| Mode | What rig does | Use it for |
+|---|---|---|
+| `link` (default) | Symlinks the file to the fleet's copy, so your edits land in the repo | Files only you edit |
+| `append` | Manages a marked block in your file and leaves the rest alone | Files other programs also write, like shell rc files |
+| `print` | Shows the snippet for you to add yourself | Files where appending isn't safe, like JSON |
+
+If your file differs from the fleet's, `rig plan` flags it and `rig apply`
+leaves it alone. Keep yours with `rig add --force <path>`, or take the fleet's
+with `rig apply --force`. Anything rig replaces is backed up to
+`~/.local/state/rig/backups/` first. On Windows, rig copies files instead of
+linking them, because symlinks need admin rights there.
+
+## Configuration
+
+**`rig.toml`**, on `main`:
 
 ```toml
-# Patterns rig add skips when you add a folder. Each is matched against every
-# part of the path. .git folders are always skipped.
-ignore = ["*.bak*", "*backups*", "*.log"]
+ignore = ["*.bak*", "*.log"]          # skipped when rig add adds a folder
 
 [naming]
-# Machine branch names. {host} must be the machine's hostname, which stops
-# rig applying one machine's setup to another. {context} must be in the list
-# below. Each {part} is lowercase letters and digits, no hyphens.
-branch = "{context}-{host}-{os}"
+branch = "{context}-{host}-{os}"      # {host} must be the hostname
 contexts = ["home", "work"]
 
-[dirs]
-# Folders every machine should have. rig creates them, and exposes each as
-# RIG_DIR_<NAME> so configs never hard-code paths.
+[dirs]                                # created on every machine, exported as RIG_DIR_<NAME>
 projects = "~/projects"
 secrets = "~/secrets"
 ```
 
-### machine.toml
-
-Everything is optional. Anything here overrides `rig.toml`.
+**`machine.toml`**, on a machine branch. Everything is optional and overrides
+`rig.toml`:
 
 ```toml
-# Login shell. If it differs, rig apply runs chsh (which asks for your
-# password). Install the shell itself through packages.toml.
-shell = "zsh"
+shell = "zsh"                         # rig apply makes this the login shell
 
-[dirs]
-projects = "/mnt/c/projects"
+[files]                               # files that aren't the default, link
+".zshrc" = "append"
 
-# How files under home/ are applied. The default is "link".
-[files]
-".config/hypr/bindings.conf" = "append"
-".config/Code/User/settings.json" = "print"
+[local]                               # untracked files rig links into place
+".ssh/config.local" = "$RIG_DIR_SECRETS/ssh-config.local"
 
-# Untracked files: secrets, employer details, anything that must never be
-# committed. Each lives somewhere you back up, and rig links it into place.
-# An empty source means rig only checks the file exists.
-[local]
-".ssh/config.local" = "$RIG_DIR_SECRETS/rig/$RIG_MACHINE/ssh-config.local"
-".gitconfig.local" = ""
-
-# Apps, for rig install <app>. An app's name is its package name, and its
-# files default to .config/<app>. Add an entry only to change that, or to run
-# setup commands (installing plugins, say) after the app is installed.
-[apps.neovim]
-files = [".config/nvim"]
-
-[apps.herdr]
-setup = ["herdr plugin install owner/plugin"]
+[apps.neovim]                         # rig install neovim: package, files, setup
+files = [".config/nvim"]              # default: .config/<app>
+setup = ["nvim --headless '+Lazy! sync' +qa"]
 ```
 
-Paths in `rig.toml` and `machine.toml` can use `~` and `$VARIABLES`,
-including rig's own: `$RIG_MACHINE`, `$RIG_FLEET` and `$RIG_DIR_<NAME>`.
-
-### packages.toml
+**`packages.toml`**: lists for `pacman`, `aur` (via yay or paru), `apt`,
+`flatpak` and `winget`. Lists for managers a machine doesn't have are skipped.
 
 ```toml
 pacman = ["git", "neovim", "zsh"]
 aur = ["visual-studio-code-bin"]
 ```
 
-Known managers: `pacman`, `aur` (via yay or paru), `apt`, `flatpak`, `winget`.
-Lists for managers a machine doesn't have are skipped.
+Paths can use `~` and environment variables, including rig's own
+`$RIG_MACHINE`, `$RIG_FLEET` and `$RIG_DIR_<NAME>`. `rig apply` writes those to
+`~/.config/rig/env.sh` (`env.ps1` on Windows) for your shell config to source:
 
-## How files are applied
-
-| Mode | What rig does | Use it for |
-|---|---|---|
-| `link` (default) | Symlinks `~/<path>` to the fleet's copy, so edits go straight into the repo | Files you own completely |
-| `append` | Adds a marked block to your existing file and leaves the rest alone. Re-running updates the block in place | Files another tool also writes, like a desktop's defaults |
-| `print` | Shows the snippet for you to add by hand | Formats where appending isn't safe, like JSON |
-
-For each file, `rig plan` reports one of:
-
-- `+ link`: the file is missing; rig will create the link
-- `~ relink`: your file is identical to the fleet's; rig swaps it for the link
-- `! conflict`: your file differs. `apply` skips it. Use `rig add --force <path>`
-  to keep yours or `rig apply --force` to take the fleet's
-- `+ append` / `~ update`: rig adds or refreshes its managed block
-- `? manual`: print mode; `apply` shows the snippet
-- `- remove`: a link rig made earlier whose file has left the fleet
-
-Anything rig replaces or modifies is copied first to
-`~/.local/state/rig/backups/<timestamp>/`.
-
-On **Windows**, rig copies files instead of linking them, because symlinks
-need admin rights there. After editing a copied file, run
-`rig add --force <path>` to take it back into the fleet.
+```bash
+[ -f ~/.config/rig/env.sh ] && . ~/.config/rig/env.sh
+```
 
 ## Commands
 
 ```
 rig new <folder>                      start a new fleet repo
-rig init <branch> [--from <branch>]   create a machine branch (from main, or copy another machine)
+rig init <branch> [--from <branch>]   create a machine branch
 rig plan                              show what install and apply would change
-rig install [<app>...]                install missing packages, or just these apps
-rig apply [--force]                   link/append configs, create dirs, write the env file, set the login shell
-rig status                            fleet git state and a drift summary
+rig install [<app>...]                install missing packages, or one app with its files and setup
+rig apply [--force]                   put config files in place, create folders, set the shell
+rig status                            fleet git state and drift
 rig add <path>... [--force]           move files into the fleet and link them back
-rig save "message" [--no-scan]        secret-scan, commit, pull --rebase, push
-rig sync                              pull this branch and merge main into it
+rig save "message" [--no-scan]        scan for secrets, commit, push
+rig sync                              pull, then merge main into this machine
 rig guide                             how to work in a fleet safely (for you or your agent)
-rig version                           print rig's version
+rig version                           print the version
 ```
 
-`rig install herdr` sets up one app and nothing else: it installs the herdr
-package if it's missing, applies only herdr's files, then runs herdr's setup
-commands. Plain `rig install` runs the setup commands of every app it installs.
-
-On a new machine, run `rig install` before `rig apply`, so things like the
-login shell are installed before rig switches to them.
-
-`apply`, `install` and `add` refuse to run when the branch isn't named for this
-machine's hostname. Pass `--ignore-host` if you mean it.
+`apply`, `install` and `add` refuse to run on a branch named for another
+machine. `--ignore-host` overrides that.
 
 ## Secrets
 
-Keep secrets out of the fleet. Put them in an untracked file that a tracked
-config includes (for example `~/.ssh/config` with `Include config.local`),
-keep the real file somewhere you back up, and list it under `[local]`.
-`rig apply` links it into place, and `rig plan` tells you if it's missing.
-`rig add` refuses to add a file listed under `[local]`.
+Never commit secrets. Keep them in untracked files somewhere you back up, list
+them under `[local]`, and include them from a tracked config (for example
+`Include config.local` in `~/.ssh/config`). `rig apply` links them into place,
+and `rig plan` tells you if one is missing. As a safety net, `rig save` scans
+each commit for keys, tokens and passwords and refuses to commit if it finds
+any.
 
-Setting up a new machine, or reinstalling one, is then: restore that
-backed-up folder, clone the fleet, `rig install`, `rig apply`.
+## Don't switch branches in the live checkout
 
-`rig save` scans what you're about to commit for private keys, common token
-formats and literal values assigned to names like `password` or `api_key`, and
-refuses to commit if it finds any.
-
-## The live checkout
-
-On a machine rig has set up, the fleet folder is the **live checkout**: your
-config files are links into it, so whatever is checked out there *is* the
-machine's config. Never run `git switch`, `git checkout <branch>`, `git stash`,
-`git reset --hard`, `git clean -f`, `git rebase` or `git bisect` in it. Each
-one changes or removes the files behind the links, and your configs break
-until it's undone.
-
-To work on `main` or another machine's branch, use a worktree outside the live
-checkout:
+Once a machine is set up, its config files are links into the fleet folder, so
+whatever is checked out there *is* the machine's config. Switching branch,
+stashing, resetting, cleaning or rebasing there breaks your configs until it's
+undone. Work on other branches in a worktree instead:
 
 ```bash
-cd <live checkout>
-git worktree add ../fleet-main main     # edit and commit in ../fleet-main
+git worktree add ../fleet-main main   # edit and commit there
 git worktree remove ../fleet-main
-rig sync                                # bring main into this machine
+rig sync                              # bring main into this machine
 ```
 
-`rig apply` installs a git `post-checkout` hook in the live checkout that warns
-straight away if you switch branches there by accident. Worktrees and other
-clones stay quiet.
-
-If you move or rename the live checkout, run `rig apply --force` from the new
-location to repoint the links.
+`rig apply` installs a git hook that warns you if you switch by accident. If
+you move the fleet folder, run `rig apply --force` from its new location.
 
 ## Working with an agent
 
-`rig guide` prints a guide written for agents (and handy for people): the
-rules, step-by-step recipes for common jobs, how to check the result, and which
-steps need your OK first. It ships with rig, so it's always current.
+`rig guide` prints the rules and recipes for working in a fleet, written for
+agents. A fleet made with `rig new` has an `AGENTS.md` that points to it, plus
+a Claude Code hook that blocks the risky git commands above. For an older
+fleet, copy those files from [`templates/fleet`](templates/fleet).
 
-A fleet made with `rig new` also has:
+## Versions and releases
 
-- `AGENTS.md`: tells any agent it's in a rig fleet, to run `rig guide`, and
-  the live-checkout rule, plus a "This fleet" section for your own notes
-- `CLAUDE.md`: imports `AGENTS.md` for Claude Code
-- `.claude/settings.json`: a Claude Code hook that runs `rig hook claude`,
-  which **blocks** the risky git commands above in the live checkout before
-  they run and points the agent to a worktree
-
-For an existing fleet, copy those files from
-[`templates/fleet`](templates/fleet) onto its `main` branch.
-
-## Shell setup
-
-`rig apply` writes `~/.config/rig/env.sh` (`env.ps1` on Windows) with
-`RIG_FLEET`, `RIG_MACHINE` and a `RIG_DIR_<NAME>` for each folder. Source it
-from your shell config:
-
-```bash
-[ -f ~/.config/rig/env.sh ] && . ~/.config/rig/env.sh
-```
+rig is pre-1.0, so the fleet format may still change between releases. Each
+release's notes say what changed. To publish a release, push a tag such as
+`v0.2.0`; the release workflow tests, builds and publishes it.

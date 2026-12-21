@@ -217,6 +217,12 @@ func riskySubcommand(sub string, args []string) string {
 		}
 	case "rebase", "bisect":
 		return "run git " + sub
+	case "pull":
+		for _, a := range args {
+			if a == "-r" || (strings.HasPrefix(a, "--rebase") && a != "--rebase=false") {
+				return "rebase (use rig sync, or git pull --ff-only)"
+			}
+		}
 	}
 	return ""
 }

@@ -42,6 +42,54 @@ func hasUpstream(dir string) bool {
 	return err == nil
 }
 
+// fastForward brings in the upstream's new commits (fetch first), but only as
+// a fast-forward. When this machine and the upstream have both moved on, it
+// stops: combining them here, by rebasing or merging, rewrites the live config
+// files while it runs, and a conflict would leave them half-changed. It
+// explains how to combine them in a worktree instead.
+func fastForward(dir string) error {
+	out, err := git(dir, "rev-list", "--left-right", "--count", "HEAD...@{u}")
+	if err != nil {
+		return err
+	}
+	var ahead, behind int
+	if _, err := fmt.Sscan(out, &ahead, &behind); err != nil {
+		return fmt.Errorf("reading git rev-list output %q: %w", out, err)
+	}
+	if behind == 0 {
+		return nil
+	}
+	if ahead == 0 {
+		return gitLive(dir, "merge", "--ff-only", "@{u}")
+	}
+	upstream, _ := git(dir, "rev-parse", "--abbrev-ref", "@{u}")
+	tmp := strings.TrimRight(dir, `/\`) + "--merge"
+	return fmt.Errorf(`this machine and %[1]s have both changed (%[2]d commit(s) here, %[3]d there).
+rig won't combine them in the live checkout: a rebase, or a merge with conflicts,
+would leave your config files half-changed. Combine them in a worktree, then
+fast-forward this folder to the result:
+
+    git -C %[4]s worktree add --detach %[5]s HEAD
+    git -C %[5]s merge %[1]s          (resolve any conflicts there)
+    git -C %[4]s merge --ff-only $(git -C %[5]s rev-parse HEAD)
+    git -C %[4]s worktree remove %[5]s
+
+then run rig again`, upstream, ahead, behind, dir, tmp)
+}
+
+// hasUnpushed reports whether the branch has commits its remote lacks: ahead
+// of its upstream, or never pushed at all.
+func hasUnpushed(dir string) bool {
+	if !hasRemote(dir) {
+		return false
+	}
+	if !hasUpstream(dir) {
+		return true
+	}
+	out, err := git(dir, "rev-list", "--count", "@{u}..HEAD")
+	return err == nil && out != "0"
+}
+
 // mainRef is the ref machine branches merge shared changes from.
 func mainRef(dir string) string {
 	if _, err := git(dir, "rev-parse", "--verify", "origin/main"); err == nil {

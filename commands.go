@@ -480,34 +480,44 @@ func cmdSave(args []string) error {
 	if _, err := git(f.Root, "add", "-A"); err != nil {
 		return err
 	}
-	if staged, _ := git(f.Root, "diff", "--cached", "--name-only"); staged == "" {
+	staged, _ := git(f.Root, "diff", "--cached", "--name-only")
+	if staged == "" && !hasUnpushed(f.Root) {
 		fmt.Println("Nothing to save.")
 		return nil
 	}
-	if flags["no-scan"] != "true" {
-		findings, err := scanStaged(f.Root)
-		if err != nil {
+	notPushed := "not pushed"
+	if staged == "" {
+		fmt.Println("Nothing new to commit; pushing earlier commits.")
+	} else {
+		if flags["no-scan"] != "true" {
+			findings, err := scanStaged(f.Root)
+			if err != nil {
+				return err
+			}
+			if len(findings) > 0 {
+				fmt.Println("Possible secrets in what you're saving:")
+				for _, x := range findings {
+					fmt.Println("  !", x)
+				}
+				return errors.New("not committed; move secrets to a local file, or rerun with --no-scan if these are false alarms")
+			}
+		}
+		if _, err := git(f.Root, "commit", "-m", pos[0]); err != nil {
 			return err
 		}
-		if len(findings) > 0 {
-			fmt.Println("Possible secrets in what you're saving:")
-			for _, x := range findings {
-				fmt.Println("  !", x)
-			}
-			return errors.New("not committed; move secrets to a local file, or rerun with --no-scan if these are false alarms")
-		}
+		fmt.Println("Committed:", pos[0])
+		notPushed = "committed here, but not pushed"
 	}
-	if _, err := git(f.Root, "commit", "-m", pos[0]); err != nil {
-		return err
-	}
-	fmt.Println("Committed:", pos[0])
 	if !hasRemote(f.Root) {
 		fmt.Println("No remote named origin; not pushing.")
 		return nil
 	}
 	if hasUpstream(f.Root) {
-		if err := gitLive(f.Root, "pull", "--rebase"); err != nil {
+		if err := gitLive(f.Root, "fetch", "origin"); err != nil {
 			return err
+		}
+		if err := fastForward(f.Root); err != nil {
+			return fmt.Errorf("%s: %w", notPushed, err)
 		}
 		return gitLive(f.Root, "push")
 	}
@@ -528,7 +538,7 @@ func cmdSync(args []string) error {
 		}
 	}
 	if hasUpstream(f.Root) {
-		if err := gitLive(f.Root, "pull", "--rebase"); err != nil {
+		if err := fastForward(f.Root); err != nil {
 			return err
 		}
 	}

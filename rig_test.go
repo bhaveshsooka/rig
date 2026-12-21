@@ -335,6 +335,9 @@ func TestRiskyGit(t *testing.T) {
 		{other, "cd " + live + "; git rebase main", true},
 		{other, "git switch main", false},
 		{live, "rig sync && git push", false},
+		{live, "git pull --rebase", true},
+		{live, "git pull -r origin main", true},
+		{live, "git pull --ff-only", false},
 	} {
 		got := riskyGit(c.command, c.cwd, live, home) != ""
 		if got != c.risky {
@@ -409,5 +412,55 @@ func TestNewFleet(t *testing.T) {
 	var c Config
 	if _, err := toml.DecodeFile(filepath.Join(dir, "rig.toml"), &c); err != nil || c.Naming.Branch == "" {
 		t.Errorf("template rig.toml should parse: %v", err)
+	}
+}
+
+func TestFastForward(t *testing.T) {
+	gitIdentity(t)
+	base := t.TempDir()
+	remote, here, there := filepath.Join(base, "remote.git"), filepath.Join(base, "here"), filepath.Join(base, "there")
+	run := func(dir string, args ...string) {
+		t.Helper()
+		if _, err := git(dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(dir, file string) {
+		t.Helper()
+		write(t, filepath.Join(dir, file), file)
+		run(dir, "add", "-A")
+		run(dir, "commit", "-qm", file)
+	}
+	run(base, "init", "-q", "--bare", "-b", "main", remote)
+	run(base, "clone", "-q", remote, here)
+	commit(here, "first")
+	run(here, "push", "-q", "-u", "origin", "main")
+	run(base, "clone", "-q", remote, there)
+
+	if err := fastForward(here); err != nil {
+		t.Errorf("nothing new upstream: %v", err)
+	}
+
+	commit(there, "from-there")
+	run(there, "push", "-q")
+	run(here, "fetch", "-q")
+	if err := fastForward(here); err != nil {
+		t.Fatalf("behind only should fast-forward: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(here, "from-there")); err != nil {
+		t.Error("fast-forward didn't bring in the new file")
+	}
+
+	commit(there, "second-there")
+	run(there, "push", "-q")
+	commit(here, "local")
+	run(here, "fetch", "-q")
+	before, _ := git(here, "rev-parse", "HEAD")
+	err := fastForward(here)
+	if err == nil || !strings.Contains(err.Error(), "worktree add --detach") {
+		t.Fatalf("diverged branches must stop with worktree steps, got %v", err)
+	}
+	if after, _ := git(here, "rev-parse", "HEAD"); after != before {
+		t.Error("a refused fast-forward must leave the checkout untouched")
 	}
 }

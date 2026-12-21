@@ -31,8 +31,11 @@ there *is* the machine's config, right now.
 - `git reset --hard`, `git clean -f`: throw away or delete live config files
 - `git rebase`, `git bisect`: rewrite the files while they run
 
-`git checkout -- <file>` (restoring one file) is fine. So are `git pull`,
-`git commit`, `git push` and `rig sync`.
+`git checkout -- <file>` (restoring one file) is fine. So are `git commit`,
+`git push`, `git pull --ff-only` and `rig sync`. A plain `git pull` can rebase,
+depending on git settings: use `rig sync` instead. `rig sync` and `rig save` only
+fast-forward. If this machine and the remote have both changed, they stop and
+print the steps to combine them in a worktree; follow those.
 
 **To work on any other branch (main, or another machine), use a worktree
 outside the live checkout:**

@@ -134,7 +134,7 @@ rig apply [--force]                   put config files in place, create folders,
 rig status                            fleet git state and drift
 rig add <path>... [--force]           move files into the fleet and link them back
 rig save "message" [--no-scan]        scan for secrets, commit, push
-rig sync                              pull, then merge main into this machine
+rig sync                              pull (fast-forward only), then merge main into this machine
 rig guide                             how to work in a fleet safely (for you or your agent)
 rig version                           print the version
 ```
@@ -164,8 +164,11 @@ git worktree remove ../fleet-main
 rig sync                              # bring main into this machine
 ```
 
-`rig apply` installs a git hook that warns you if you switch by accident. If
-you move the fleet folder, run `rig apply --force` from its new location.
+For the same reason, `rig sync` and `rig save` only fast-forward: if this
+machine and the remote have both changed, they stop and show you how to combine
+them in a worktree. `rig apply` installs a git hook that warns you if you switch
+branches by accident. If you move the fleet folder, run `rig apply --force` from
+its new location.
 
 ## Working with an agent
 

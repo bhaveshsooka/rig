@@ -464,3 +464,58 @@ func TestFastForward(t *testing.T) {
 		t.Error("a refused fast-forward must leave the checkout untouched")
 	}
 }
+
+func TestServices(t *testing.T) {
+	states := map[string][2]string{ // unit -> is-enabled, is-active
+		"ok.service":      {"enabled", "active"},
+		"stopped.service": {"enabled", "inactive"},
+		"off.timer":       {"disabled", "inactive"},
+		"static.service":  {"static", "active"},
+		"missing.service": {"not-found", "inactive"},
+		"broken.service":  {"disabled", "inactive"},
+	}
+	var calls []string
+	saved := systemctl
+	defer func() { systemctl = saved }()
+	systemctl = func(args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch args[0] {
+		case "--version", "daemon-reload":
+			return "", nil
+		case "is-enabled":
+			return states[args[1]][0], nil
+		case "is-active":
+			return states[args[1]][1], nil
+		case "enable":
+			if args[2] == "broken.service" {
+				return "Failed to enable unit: bad unit file", fmt.Errorf("exit status 1")
+			}
+			return "", nil
+		}
+		return "", fmt.Errorf("unexpected call %v", args)
+	}
+
+	f := &Fleet{Config: Config{Services: []string{"ok.service", "stopped.service", "off.timer", "static.service", "missing.service", "broken.service"}}}
+	todo, note := f.checkServices()
+	var units []string
+	for _, s := range todo {
+		units = append(units, s.unit)
+	}
+	if note != "" || strings.Join(units, " ") != "stopped.service off.timer missing.service broken.service" {
+		t.Fatalf("todo = %v, note %q", units, note)
+	}
+
+	calls = nil
+	changed, skipped := startServices(todo)
+	if changed != 3 || skipped != 1 {
+		t.Errorf("changed %d, skipped %d; want 3 and 1", changed, skipped)
+	}
+	if calls[0] != "daemon-reload" || calls[1] != "enable --now stopped.service" {
+		t.Errorf("calls = %v", calls)
+	}
+
+	systemctl = func(args ...string) (string, error) { return "", fmt.Errorf("systemctl not found") }
+	if todo, note := f.checkServices(); len(todo) != 0 || !strings.Contains(note, "not found") {
+		t.Errorf("without systemd: todo %v, note %q", todo, note)
+	}
+}

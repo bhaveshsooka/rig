@@ -15,6 +15,10 @@ import (
 // Config is read from rig.toml (on the fleet's main branch, shared by every
 // machine) and then machine.toml (on a machine's branch), whose entries win.
 type Config struct {
+	// Shell is the login shell this machine should use, e.g. "zsh". Empty
+	// means rig leaves the login shell alone.
+	Shell string `toml:"shell"`
+
 	Naming struct {
 		// Branch is the machine-branch pattern, e.g. "{context}-{host}-{os}".
 		// {host} must match the machine's hostname; {context} must be one of
@@ -119,6 +123,9 @@ func checkFleetRoot(dir string) (string, error) {
 // merge returns shared with machine's settings layered on top.
 func merge(shared, machine Config) Config {
 	out := shared
+	if machine.Shell != "" {
+		out.Shell = machine.Shell
+	}
 	if machine.Naming.Branch != "" {
 		out.Naming.Branch = machine.Naming.Branch
 	}

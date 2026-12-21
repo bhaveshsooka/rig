@@ -213,3 +213,22 @@ func TestAddFile(t *testing.T) {
 		t.Error("files outside home must be refused")
 	}
 }
+
+func TestShellCheck(t *testing.T) {
+	cases := []struct {
+		s    shellCheck
+		want bool
+	}{
+		{shellCheck{want: "", current: "/bin/bash"}, false},
+		{shellCheck{want: "zsh", current: "/usr/bin/zsh"}, false},
+		{shellCheck{want: "zsh", current: "/bin/bash"}, true},
+	}
+	for _, c := range cases {
+		if got := c.s.needsChange(); got != c.want {
+			t.Errorf("%+v: needsChange = %v, want %v", c.s, got, c.want)
+		}
+	}
+	if err := (shellCheck{want: "zsh"}).changeShell(); err == nil {
+		t.Error("changing to a shell that isn't installed should fail before running chsh")
+	}
+}

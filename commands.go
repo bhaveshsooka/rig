@@ -43,6 +43,17 @@ func cmdPlan(args []string) error {
 	if path, _ := f.envFile(); f.envNeedsWrite() {
 		fmt.Println("\nEnv\n  ~ write    ", path)
 	}
+	sh, err := f.checkShell()
+	if err != nil {
+		return err
+	}
+	if sh.needsChange() {
+		fmt.Printf("\nShell\n  ~ login shell %s -> %s", sh.current, sh.want)
+		if sh.path == "" {
+			fmt.Printf("  (not installed yet; rig install first)")
+		}
+		fmt.Println()
+	}
 	printLocal(f.missingLocal())
 	printPackages(pkgs)
 	return nil
@@ -110,6 +121,18 @@ func cmdApply(args []string) error {
 			return err
 		}
 		fmt.Println("  ~ write   ", path)
+	}
+	sh, err := f.checkShell()
+	if err != nil {
+		return err
+	}
+	if sh.needsChange() {
+		if err := sh.changeShell(); err != nil {
+			fmt.Println("  !", err)
+			skipped++
+		} else {
+			changed++
+		}
 	}
 	printLocal(f.missingLocal())
 
@@ -448,6 +471,10 @@ func cmdInit(args []string) error {
 func writeScaffold(root, branch string) error {
 	files := map[string]string{
 		machineFile: `# Settings for this machine. Anything here overrides rig.toml.
+
+# Login shell for this machine. rig apply runs chsh if it differs.
+# Install the shell through packages.toml.
+# shell = "zsh"
 
 # [dirs]
 # data = "/mnt/c/0-data"

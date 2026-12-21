@@ -12,9 +12,9 @@ const usage = `rig - set up a machine from your fleet repo
 
 Usage:
   rig init <branch> [--from <branch>]   create a machine branch in the fleet repo
-  rig plan                              show what apply and install would change
-  rig apply [--force]                   link/append configs, create dirs, write env file
+  rig plan                              show what install and apply would change
   rig install                           install missing packages from packages.toml
+  rig apply [--force]                   link/append configs, create dirs, write env file, set login shell
   rig status                            fleet git state and a drift summary
   rig add <path>... [--force]           move files into the fleet and link them back
   rig save <message> [--no-scan]        secret-scan, commit, pull --rebase, push

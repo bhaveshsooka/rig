@@ -90,6 +90,10 @@ projects = "~/projects"
 Everything is optional. Anything here overrides `rig.toml`.
 
 ```toml
+# Login shell. If it differs, rig apply runs chsh (which asks for your
+# password). Install the shell itself through packages.toml.
+shell = "zsh"
+
 [dirs]
 projects = "/mnt/c/projects"
 
@@ -142,14 +146,17 @@ need admin rights there. After editing a copied file, run
 
 ```
 rig init <branch> [--from <branch>]   create a machine branch (from main, or copy another machine)
-rig plan                              show what apply and install would change
-rig apply [--force]                   link/append configs, create dirs, write the env file
+rig plan                              show what install and apply would change
 rig install                           install missing packages
+rig apply [--force]                   link/append configs, create dirs, write the env file, set the login shell
 rig status                            fleet git state and a drift summary
 rig add <path>... [--force]           move files into the fleet and link them back
 rig save "message" [--no-scan]        secret-scan, commit, pull --rebase, push
 rig sync                              pull this branch and merge main into it
 ```
+
+On a new machine, run `rig install` before `rig apply`, so things like the
+login shell are installed before rig switches to them.
 
 `apply`, `install` and `add` refuse to run when the branch isn't named for this
 machine's hostname. Pass `--ignore-host` if you mean it.

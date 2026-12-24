@@ -869,3 +869,58 @@ func TestShellInstallsFirst(t *testing.T) {
 		t.Error("installShellFirst must not change the caller's lists")
 	}
 }
+
+func TestVersions(t *testing.T) {
+	for _, c := range []struct {
+		a, b  string
+		newer bool
+	}{
+		{"v0.3.1", "v0.3.0", true}, {"v0.10.0", "v0.9.9", true}, {"v1.0.0", "0.9.0", true},
+		{"v0.3.0", "v0.3.0", false}, {"v0.2.9", "v0.3.0", false},
+		{"v0.4.0-rc1", "v0.3.0", false}, {"v0.4.0", "dev", false}, {"", "v0.3.0", false},
+	} {
+		if got := newerVersion(c.a, c.b); got != c.newer {
+			t.Errorf("newerVersion(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestUpdateCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "update-check.json")
+	calls := 0
+	saved := fetchLatest
+	defer func() { fetchLatest = saved }()
+	fetchLatest = func() (string, error) { calls++; return "v0.4.0", nil }
+
+	var out strings.Builder
+	checkForUpdate(path, "v0.3.0", &out)()
+	if calls != 1 || !strings.Contains(out.String(), "rig 0.4.0 is available (you have 0.3.0)") {
+		t.Fatalf("first run: calls %d, notice %q", calls, out.String())
+	}
+
+	// Within a day: no request, the cached answer still gives the notice.
+	out.Reset()
+	checkForUpdate(path, "v0.3.0", &out)()
+	if calls != 1 || !strings.Contains(out.String(), "0.4.0 is available") {
+		t.Fatalf("cached run: calls %d, notice %q", calls, out.String())
+	}
+
+	// Up to date: nothing printed.
+	out.Reset()
+	checkForUpdate(path, "v0.4.0", &out)()
+	if out.String() != "" {
+		t.Errorf("up to date, but printed %q", out.String())
+	}
+
+	// A day later and offline: one try, the last answer kept, nothing fails.
+	write(t, path, `{"checked":"2000-01-01T00:00:00Z","latest":"v0.4.0"}`)
+	fetchLatest = func() (string, error) { calls++; return "", fmt.Errorf("offline") }
+	out.Reset()
+	checkForUpdate(path, "v0.3.0", &out)()
+	if calls != 2 || !strings.Contains(out.String(), "0.4.0 is available") {
+		t.Errorf("offline run: calls %d, notice %q", calls, out.String())
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "2000-01-01") {
+		t.Error("a failed check should still record the time, so rig doesn't retry every run")
+	}
+}

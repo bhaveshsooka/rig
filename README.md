@@ -95,7 +95,7 @@ secrets = "~/secrets"
 `rig.toml`:
 
 ```toml
-shell = "zsh"                         # rig apply makes this the login shell
+shell = "zsh"                         # installed before any other package, then made the login shell
 services = ["backup.timer"]           # systemd user units rig apply enables and starts
 
 [files]                               # files that aren't linked; a folder means everything in it
@@ -109,6 +109,11 @@ seed = [".config/herdr/session.json"]
 files = [".config/nvim"]              # default: .config/<app>
 setup = ["nvim --headless '+Lazy! sync' +qa"]
 ```
+
+The `shell` (allowed in `rig.toml` too, for every machine) must be listed in
+`packages.toml` under its own name. rig installs it alone, before any other
+package or setup, so setups that need it can count on it; `rig apply` then
+makes it the login shell. Keeping its rc file right is up to you.
 
 Setup commands run once per machine: `rig install` (and so `rig apply`) runs any that haven't run
 here yet, or have changed since, even for an app that came with the OS. rig

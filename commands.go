@@ -166,7 +166,7 @@ func cmdApply(args []string) error {
 	if note != "" {
 		fmt.Println("  ", note)
 	}
-	c, s := startServices(todo)
+	c, s := f.startServices(todo)
 	changed, skipped = changed+c, skipped+s
 	printSummary(changed, skipped, b, force)
 	return nil

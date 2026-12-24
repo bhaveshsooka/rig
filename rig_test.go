@@ -754,15 +754,3 @@ func TestSeedFiles(t *testing.T) {
 		t.Errorf("rig add --force should refresh the fleet's copy: %q", got)
 	}
 }
-
-func TestHomeRel(t *testing.T) {
-	f := &Fleet{Home: "/home/u"}
-	for in, want := range map[string]string{"~/.config/a": ".config/a", "/home/u/.zshrc": ".zshrc"} {
-		if got, err := f.homeRel(in); err != nil || got != want {
-			t.Errorf("homeRel(%q) = %q, %v; want %q", in, got, err, want)
-		}
-	}
-	if _, err := f.homeRel("/etc/hosts"); err == nil {
-		t.Error("a path outside home should be refused")
-	}
-}

@@ -70,7 +70,7 @@ Each file is applied in one of four modes:
 | `seed` | Copies the file into place once, then leaves it to the app | An app's starting state, like saved sessions or settings the app rewrites itself |
 
 If your file differs from the fleet's, `rig plan` flags it and `rig apply`
-leaves it alone. `rig diff` shows how they differ. Keep yours with
+leaves it alone. `rig plan --diff` shows how they differ. Keep yours with
 `rig add --force <path>`, or take the fleet's with `rig apply --force`. Anything rig replaces is backed up to
 `~/.local/state/rig/backups/` first. On Windows, rig copies files instead of
 linking them, because symlinks need admin rights there.
@@ -135,12 +135,11 @@ Paths can use `~` and environment variables, including rig's own
 ```
 rig new <folder>                      start a new fleet repo
 rig init <branch> [--from <branch>]   create a machine branch
-rig plan                              show what install and apply would change
+rig plan [--diff]                     show what install and apply would change
 rig install [<app>...]                install missing packages, or one app with its files and setup
 rig apply [--force]                   put config files in place, create folders, set the shell, start services
 rig status                            fleet git state and drift
 rig add <path>... [--force]           move files into the fleet and link them back (seed files: copy)
-rig diff [<path>...]                  show how conflicting files (or these) differ from the fleet
 rig save "message" [--no-scan]        scan for secrets, commit, push
 rig sync                              pull (fast-forward only), then merge main into this machine
 rig guide                             how to work in a fleet safely (for you or your agent)

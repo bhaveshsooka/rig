@@ -27,12 +27,11 @@ const usage = `rig - set up a machine from your fleet repo
 Usage:
   rig new <folder>                      start a new fleet repo
   rig init <branch> [--from <branch>]   create a machine branch in the fleet repo
-  rig plan                              show what install and apply would change
+  rig plan [--diff]                     show what install and apply would change
   rig install [<app>...]                install missing packages, or just these apps (package + configs + setup)
   rig apply [--force]                   link/append configs, create dirs, write env file, set login shell
   rig status                            fleet git state and a drift summary
   rig add <path>... [--force]           move files into the fleet and link them back (seed files: copy)
-  rig diff [<path>...]                  show how conflicting files (or these) differ from the fleet
   rig save <message> [--no-scan]        secret-scan, commit, pull --rebase, push
   rig sync                              pull this branch and merge the fleet's main into it
   rig guide                             how to work in a fleet safely (for you or your agent)
@@ -41,6 +40,7 @@ Usage:
 Flags:
   --force         apply, install <app>: replace conflicting files (backed up first)
                   add:   replace the fleet's copy with yours
+  --diff          plan: show how conflicting files differ from the fleet's copies
   --ignore-host   run even if the branch is not named for this machine's hostname
 
 The fleet repo is the git repo you're in (if it has a rig.toml), else
@@ -73,8 +73,6 @@ func main() {
 		err = cmdStatus(rest)
 	case "add":
 		err = cmdAdd(rest)
-	case "diff":
-		err = cmdDiff(rest)
 	case "save":
 		err = cmdSave(rest)
 	case "sync":

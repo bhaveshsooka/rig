@@ -14,7 +14,7 @@ import (
 // --- rig plan / apply ---
 
 func cmdPlan(args []string) error {
-	_, flags, err := parseArgs(args, []string{"ignore-host"}, nil)
+	_, flags, err := parseArgs(args, []string{"ignore-host", "diff"}, nil)
 	if err != nil {
 		return err
 	}
@@ -35,7 +35,12 @@ func cmdPlan(args []string) error {
 	}
 
 	fmt.Printf("Machine %s  (fleet: %s)\n", f.Branch, f.Root)
-	printFiles(actions)
+	printFiles(actions, flags["diff"] == "true")
+	if flags["diff"] == "true" {
+		if err := f.printDiffs(actions); err != nil {
+			return err
+		}
+	}
 	if dirs := f.missingDirs(); len(dirs) > 0 {
 		fmt.Println("\nDirs")
 		for _, d := range dirs {
@@ -201,7 +206,7 @@ func printSummary(changed, skipped int, b *backup, force bool) {
 	}
 	fmt.Println()
 	if skipped > 0 && !force {
-		fmt.Println("For a conflict: rig diff <path> shows the difference, rig add --force <path> keeps your file,")
+		fmt.Println("For a conflict: rig plan --diff shows the difference, rig add --force <path> keeps your file,")
 		fmt.Println("rig apply --force takes the fleet's.")
 	}
 }
@@ -525,79 +530,28 @@ func (f *Fleet) addFile(rel string, force bool) error {
 	return replace(src, dst)
 }
 
-// --- rig diff ---
+// --- diffs (rig plan --diff) ---
 
-// cmdDiff shows, git-style, how files on this machine differ from the fleet's
-// copies: every conflict, or just the paths given (for a seed file, how the
-// app's copy has moved on from the seed).
-func cmdDiff(args []string) error {
-	paths, _, err := parseArgs(args, nil, nil)
-	if err != nil {
-		return err
-	}
-	f, err := loadFleet()
-	if err != nil {
-		return err
-	}
-	var rels []string
-	if len(paths) == 0 {
-		actions, err := f.planFiles()
-		if err != nil {
-			return err
+// printDiffs shows, git-style, how each conflicting file on this machine
+// differs from the fleet's copy. Links and folders get a one-line note.
+func (f *Fleet) printDiffs(actions []Action) error {
+	for _, a := range actions {
+		if a.Kind != kindConflict {
+			continue
 		}
-		for _, a := range actions {
-			if a.Kind == kindConflict {
-				rels = append(rels, a.Rel)
-			}
-		}
-	}
-	for _, p := range paths {
-		rel, err := f.homeRel(p)
-		if err != nil {
-			return err
-		}
-		if _, err := os.Stat(f.src(rel)); err != nil {
-			return fmt.Errorf("%s is not in the fleet", p)
-		}
-		rels = append(rels, rel)
-	}
-
-	shown := 0
-	for _, rel := range rels {
-		dst := f.dst(rel)
+		dst := f.dst(a.Rel)
 		info, err := os.Lstat(dst)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			fmt.Printf("== %s: not on this machine yet\n", rel)
-			continue
-		case err != nil:
-			return err
-		case info.Mode()&fs.ModeSymlink != 0:
-			if f.pointsTo(dst, f.src(rel)) {
-				continue // the fleet's own file
-			}
-			target, _ := os.Readlink(dst)
-			fmt.Printf("== %s: is a link to %s\n", rel, target)
-			continue
-		case info.IsDir():
-			fmt.Printf("== %s: is a directory\n", rel)
-			continue
-		}
-		if same, err := sameContent(f.src(rel), dst); err != nil {
-			return err
-		} else if same {
-			continue
-		}
-		fmt.Printf("== %s  (- this machine, + the fleet)\n", rel)
-		if err := gitDiff(rel, dst, f.src(rel)); err != nil {
+		if err != nil {
 			return err
 		}
-		shown++
-	}
-	if shown == 0 && len(paths) == 0 {
-		fmt.Println("No conflicts: every file matches the fleet, or is a seed file the app now owns.")
-	} else if shown == 0 {
-		fmt.Println("No differences.")
+		if !info.Mode().IsRegular() {
+			fmt.Printf("\n== %s: %s\n", a.Rel, a.Detail)
+			continue
+		}
+		fmt.Printf("\n== %s  (- this machine, + the fleet)\n", a.Rel)
+		if err := gitDiff(a.Rel, dst, f.src(a.Rel)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -629,23 +583,6 @@ func gitDiff(rel, machine, fleet string) error {
 		}
 	}
 	return nil
-}
-
-// homeRel turns a path under the home folder (absolute, relative or ~/...)
-// into the home-relative form the fleet uses.
-func (f *Fleet) homeRel(p string) (string, error) {
-	if strings.HasPrefix(p, "~/") {
-		p = filepath.Join(f.Home, p[2:])
-	}
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(f.Home, abs)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return "", fmt.Errorf("%s is not inside your home folder", p)
-	}
-	return filepath.ToSlash(rel), nil
 }
 
 // --- rig save / sync ---
@@ -905,7 +842,7 @@ func symbol(kind string) string {
 	return " "
 }
 
-func printFiles(actions []Action) {
+func printFiles(actions []Action, diffs bool) {
 	ok := 0
 	var lines []string
 	for _, a := range actions {
@@ -924,8 +861,8 @@ func printFiles(actions []Action) {
 		fmt.Println(l)
 	}
 	for _, a := range actions {
-		if a.Kind == kindConflict {
-			fmt.Println("  rig diff shows how the conflicting files differ.")
+		if a.Kind == kindConflict && !diffs {
+			fmt.Println("  rig plan --diff shows how the conflicting files differ.")
 			break
 		}
 	}

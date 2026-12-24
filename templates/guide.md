@@ -110,8 +110,8 @@ If it flags something, look at it: move real secrets to a local file. Only
 use `--no-scan` when you've confirmed they're false alarms.
 
 **Check your work:** `rig plan` shows what `install` and `apply` would change.
-`rig status` shows fleet git state and drift. `rig diff` shows how conflicting
-files differ from the fleet's copies. All three are read-only.
+`rig plan --diff` adds how conflicting files differ from the fleet's copies.
+`rig status` shows fleet git state and drift. Both are read-only.
 
 **New machine:** `rig init <branch>`, or `rig init <branch> --from <existing>`
 to start as a copy of a similar machine. Branch names follow `[naming]` in

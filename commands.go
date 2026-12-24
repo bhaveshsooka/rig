@@ -62,8 +62,12 @@ func cmdPlan(args []string) error {
 	}
 	if sh.needsChange() {
 		fmt.Printf("\nShell\n  ~ login shell %s -> %s", sh.current, sh.want)
-		if sh.path == "" {
+		switch {
+		case sh.path != "":
+		case f.shellListed(pkgs):
 			fmt.Printf("  (not installed yet; rig apply installs it first)")
+		default:
+			fmt.Printf("  (not installed, and not in %s)", packageFile)
 		}
 		fmt.Println()
 	}
@@ -279,6 +283,13 @@ func (f *Fleet) installAll(pkgs []pkgStatus) error {
 	}
 	var failed []error
 	var installed []string
+	pkgs, shellDone, err := f.installShellFirst(pkgs)
+	if err != nil {
+		failed = append(failed, err)
+	}
+	if shellDone {
+		installed = append(installed, f.Config.Shell)
+	}
 	for _, s := range pkgs {
 		switch {
 		case s.bin == "":
@@ -805,8 +816,9 @@ func writeScaffold(root, branch string) error {
 	files := map[string]string{
 		machineFile: `# Settings for this machine. Anything here overrides rig.toml.
 
-# Login shell for this machine. rig apply runs chsh if it differs.
-# Install the shell through packages.toml.
+# Login shell for this machine (or set it in rig.toml for every machine). List
+# it in packages.toml too: rig installs it before anything else, and rig apply
+# runs chsh if it differs.
 # shell = "zsh"
 
 # [dirs]

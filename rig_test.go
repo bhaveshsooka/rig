@@ -831,3 +831,26 @@ func TestInstallLeavesConfigToApply(t *testing.T) {
 		t.Errorf("setups after a failure should still run, log: %q", data)
 	}
 }
+
+func TestShellInstallsFirst(t *testing.T) {
+	f := testFleet(t, nil)
+	f.Config.Shell = "zsh"
+	log := filepath.Join(t.TempDir(), "installed")
+	fake := &manager{name: "fake", install: []string{"sh", "-c", `echo "$@" >> ` + log, "sh"}}
+	pkgs := []pkgStatus{
+		{manager: fake, bin: "fake", wanted: []string{"git", "zsh", "fzf"}, missing: []string{"git", "zsh", "fzf"}},
+	}
+	if !f.shellListed(pkgs) {
+		t.Fatal("zsh is listed")
+	}
+	if err := f.installAll(pkgs); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(log)
+	if got := string(data); got != "zsh\ngit fzf\n" {
+		t.Fatalf("install order = %q, want zsh alone first, then the rest", got)
+	}
+	if pkgs[0].missing[1] != "zsh" {
+		t.Error("installShellFirst must not change the caller's lists")
+	}
+}

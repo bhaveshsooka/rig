@@ -67,7 +67,8 @@ Run them from the live checkout unless the job is about another branch.
 patterns in `rig.toml`. Check that nothing unwanted came along (state files,
 caches, logs) before saving.
 
-**Choose how a file is applied** (`[files]` in `machine.toml`):
+**Choose how a file is applied** (`[files]` in `machine.toml`, e.g.
+`append = [".zshrc"]`; anything not listed is linked):
 
 - `link`, the default: only the user edits the file
 - `append`: another program also writes it (shell rc files, files an installer
@@ -88,7 +89,9 @@ into place. Tracked configs include it, e.g. `Include config.local` in
 
 **Add a package:** put it in `packages.toml` under the right manager
 (`pacman`, `aur`, `apt`, `flatpak`, `winget`), then `rig install`. For one app
-with its configs and setup commands: `rig install <app>`. Add an
+(its package and setup commands): `rig install <app>`. Install never touches
+config files; `rig apply` installs first and then puts the configs in place,
+so on a new machine `rig apply` is the one command. Add an
 `[apps.<app>]` entry only if its config isn't at `.config/<app>`, or it needs
 setup commands (plugins and so on). Plain `rig install` runs each app's setup
 once per machine, and again whenever its commands change, so an app that came

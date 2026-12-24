@@ -40,8 +40,7 @@ On another machine, or after a reinstall:
 git clone <your fleet> ~/.rig && cd ~/.rig
 git switch home-laptop-arch       # or: rig init <branch> --from <similar machine>
 rig plan                          # see what would change
-rig install                       # install missing packages
-rig apply                         # put config files in place
+rig apply                         # install packages, then put config files in place
 ```
 
 ## How it works
@@ -60,7 +59,8 @@ main                    shared by every machine
 machine (`rig sync`) can't conflict. A branch name must include the machine's
 hostname, which stops rig applying one machine's setup to another.
 
-Each file is applied in one of four modes:
+Each file is applied in one of four modes. Files are linked unless `[files]`
+in `machine.toml` lists them under another mode:
 
 | Mode | What rig does | Use it for |
 |---|---|---|
@@ -98,18 +98,19 @@ secrets = "~/secrets"
 shell = "zsh"                         # rig apply makes this the login shell
 services = ["backup.timer"]           # systemd user units rig apply enables and starts
 
-[files]                               # files that aren't the default, link
-".zshrc" = "append"
+[files]                               # files that aren't linked; a folder means everything in it
+append = [".zshrc"]
+seed = [".config/herdr/session.json"]
 
 [local]                               # untracked files rig links into place
 ".ssh/config.local" = "$RIG_DIR_SECRETS/ssh-config.local"
 
-[apps.neovim]                         # rig install neovim: package, files, setup
+[apps.neovim]                         # rig install neovim: package and setup; rig apply: files
 files = [".config/nvim"]              # default: .config/<app>
 setup = ["nvim --headless '+Lazy! sync' +qa"]
 ```
 
-Setup commands run once per machine: `rig install` runs any that haven't run
+Setup commands run once per machine: `rig install` (and so `rig apply`) runs any that haven't run
 here yet, or have changed since, even for an app that came with the OS. rig
 remembers each one in its state, and `rig plan` lists the ones still to run.
 Write them so running them again does no harm.
@@ -136,8 +137,8 @@ Paths can use `~` and environment variables, including rig's own
 rig new <folder>                      start a new fleet repo
 rig init <branch> [--from <branch>]   create a machine branch
 rig plan [--diff]                     show what install and apply would change
-rig install [<app>...]                install missing packages, or one app with its files and setup
-rig apply [--force]                   put config files in place, create folders, set the shell, start services
+rig install [<app>...]                install missing packages and run pending setups, or just these apps
+rig apply [--force]                   install, then put config files in place, create folders, set the shell, start services
 rig status                            fleet git state and drift
 rig add <path>... [--force]           move files into the fleet and link them back (seed files: copy)
 rig save "message" [--no-scan]        scan for secrets, commit, push

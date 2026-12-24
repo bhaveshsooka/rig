@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -31,11 +32,9 @@ type Config struct {
 	// Each becomes RIG_DIR_<NAME> in the generated env file.
 	Dirs map[string]string `toml:"dirs"`
 
-	// Files sets how a file under home/ is applied: "link" (the default),
-	// "append" (managed block inside your existing file), "print" (show the
-	// snippet for you to add by hand) or "seed" (copy it into place once, then
-	// leave it to the app). Keys are paths relative to home/.
-	Files map[string]string `toml:"files"`
+	// Files lists the files under home/ that aren't linked, by how they're
+	// applied. Anything tracked and not listed is a link. See FileModes.
+	Files FileModes `toml:"files"`
 
 	// Local maps untracked files (secrets, employer details, anything that must
 	// never be committed) to where they really live, e.g. a backed-up secrets
@@ -53,17 +52,38 @@ type Config struct {
 	// "backup.timer". rig apply enables and starts any that aren't.
 	Services []string `toml:"services"`
 
-	// Apps ties a package to its config files and setup commands, so
-	// rig install <app> can do just that app. See App.
+	// Apps ties a package to its setup commands and config files. See App.
 	Apps map[string]App `toml:"apps"`
 }
 
-// App describes one app for rig install <app>. Both fields are optional.
+// FileModes lists paths relative to home/ (a folder means everything in it)
+// for each way of applying a file other than linking.
+type FileModes struct {
+	// Append: rig manages a marked block inside your own file.
+	Append []string `toml:"append"`
+	// Print: rig shows the snippet for you to add by hand.
+	Print []string `toml:"print"`
+	// Seed: rig copies the file into place once, then leaves it to the app.
+	Seed []string `toml:"seed"`
+}
+
+type modeList struct {
+	mode  string
+	paths []string
+}
+
+// lists returns each mode with its paths, in a fixed order.
+func (m FileModes) lists() []modeList {
+	return []modeList{{"append", m.Append}, {"print", m.Print}, {"seed", m.Seed}}
+}
+
+// App describes one app. Both fields are optional.
 type App struct {
 	// Files are the app's paths under home/. The default is .config/<app>.
 	Files []string `toml:"files"`
-	// Setup commands, e.g. installing its plugins. rig install runs them once
-	// per machine, and again when they change. They should be safe to rerun.
+	// Setup commands, e.g. installing its plugins. rig install (and so rig
+	// apply) runs them once per machine, and again when they change. They
+	// should be safe to rerun.
 	Setup []string `toml:"setup"`
 }
 
@@ -98,20 +118,81 @@ func loadFleet() (*Fleet, error) {
 	}
 
 	var shared, machine Config
-	if _, err := toml.DecodeFile(filepath.Join(root, configFile), &shared); err != nil {
-		return nil, fmt.Errorf("reading %s: %w", configFile, err)
+	if err := decodeConfig(filepath.Join(root, configFile), &shared); err != nil {
+		return nil, err
 	}
-	if _, err := toml.DecodeFile(filepath.Join(root, machineFile), &machine); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("reading %s: %w", machineFile, err)
+	if err := decodeConfig(filepath.Join(root, machineFile), &machine); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
+	return &Fleet{Root: root, Branch: branch, Home: home, Config: merge(shared, machine)}, nil
+}
 
-	f := &Fleet{Root: root, Branch: branch, Home: home, Config: merge(shared, machine)}
-	for rel, mode := range f.Config.Files {
-		if mode != "link" && mode != "append" && mode != "print" && mode != "seed" {
-			return nil, fmt.Errorf("%s: %q has mode %q (want link, append, print or seed)", machineFile, rel, mode)
+// decodeConfig reads a rig.toml or machine.toml. A key under [files] that
+// isn't append, print or seed is an error, not silently ignored: it is most
+// likely the old form, where [files] mapped each path to its mode.
+func decodeConfig(path string, c *Config) error {
+	md, err := toml.DecodeFile(path, c)
+	if errors.Is(err, fs.ErrNotExist) {
+		return err
+	} else if err != nil {
+		return fmt.Errorf("reading %s: %w", filepath.Base(path), err)
+	}
+	for _, key := range md.Undecoded() {
+		if len(key) >= 2 && key[0] == "files" {
+			return fmt.Errorf("%s: [files] takes lists now, not one line per file. Instead of\n"+
+				"  [files]\n  %q = \"append\"\nwrite\n  [files]\n  append = [%q]\n(also print = [...] and seed = [...]; anything not listed is linked)",
+				filepath.Base(path), key[1], key[1])
 		}
 	}
-	return f, nil
+	return nil
+}
+
+// configProblems lists what the config promises but the fleet doesn't have:
+// paths under [files] or an app's files that aren't in home/, and paths listed
+// under two modes. plan and status show them; apply and install refuse to run
+// until they're fixed.
+func (f *Fleet) configProblems() []string {
+	var out []string
+	seen := map[string]string{}
+	for _, m := range f.Config.Files.lists() {
+		for _, p := range m.paths {
+			p = cleanRel(p)
+			if prev, dup := seen[p]; dup && prev != m.mode {
+				out = append(out, fmt.Sprintf("[files] lists %s under both %s and %s", p, prev, m.mode))
+			}
+			seen[p] = m.mode
+			if !f.inFleet(p) {
+				out = append(out, fmt.Sprintf("[files] %s lists %s, which isn't in the fleet's home/", m.mode, p))
+			}
+		}
+	}
+	names := make([]string, 0, len(f.Config.Apps))
+	for name := range f.Config.Apps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, p := range f.Config.Apps[name].Files {
+			if !f.inFleet(cleanRel(p)) {
+				out = append(out, fmt.Sprintf("[apps.%s] files lists %s, which isn't in the fleet's home/", name, cleanRel(p)))
+			}
+		}
+	}
+	return out
+}
+
+// checkConfig fails when there are config problems, listing them.
+func (f *Fleet) checkConfig() error {
+	problems := f.configProblems()
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("fix %s first:\n  ! %s", machineFile, strings.Join(problems, "\n  ! "))
+}
+
+func (f *Fleet) inFleet(rel string) bool {
+	_, err := os.Stat(f.src(rel))
+	return err == nil
 }
 
 // findFleetRoot looks in the git repo you're standing in (if it's a fleet),
@@ -160,7 +241,11 @@ func merge(shared, machine Config) Config {
 		out.Naming.Contexts = machine.Naming.Contexts
 	}
 	out.Dirs = mergeMaps(shared.Dirs, machine.Dirs)
-	out.Files = mergeMaps(shared.Files, machine.Files)
+	out.Files = FileModes{
+		Append: append(append([]string{}, shared.Files.Append...), machine.Files.Append...),
+		Print:  append(append([]string{}, shared.Files.Print...), machine.Files.Print...),
+		Seed:   append(append([]string{}, shared.Files.Seed...), machine.Files.Seed...),
+	}
 	out.Local = mergeMaps(shared.Local, machine.Local)
 	out.Ignore = append(append([]string{}, shared.Ignore...), machine.Ignore...)
 	out.Services = append(append([]string{}, shared.Services...), machine.Services...)

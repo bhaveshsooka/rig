@@ -78,7 +78,6 @@ func testFleet(t *testing.T, files map[string]string) *Fleet {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	f := &Fleet{Root: filepath.Join(dir, "fleet"), Home: filepath.Join(dir, "home"), Branch: "home-test-linux"}
-	f.Config.Files = map[string]string{}
 	for rel, content := range files {
 		write(t, f.src(rel), content)
 	}
@@ -136,8 +135,8 @@ func TestPlanAndApply(t *testing.T) {
 		".config/hypr/b.conf": "bind = SUPER, X\n",
 		".config/code.json":   `"a": 1`,
 	})
-	f.Config.Files[".config/hypr/b.conf"] = "append"
-	f.Config.Files[".config/code.json"] = "print"
+	f.Config.Files.Append = []string{".config/hypr/b.conf"}
+	f.Config.Files.Print = []string{".config/code.json"}
 	write(t, f.dst(".config/git/config"), "same\n")
 	write(t, f.dst(".config/foo/foo.ini"), "my own foo\n")
 	write(t, f.dst(".config/hypr/b.conf"), "# omarchy's stuff\n")
@@ -495,23 +494,38 @@ func TestServices(t *testing.T) {
 		return "", fmt.Errorf("unexpected call %v", args)
 	}
 
-	f := &Fleet{Config: Config{Services: []string{"ok.service", "stopped.service", "off.timer", "static.service", "missing.service", "broken.service"}}}
+	f := testFleet(t, map[string]string{
+		".config/systemd/user/off.timer":     "[Timer]\n",
+		".config/systemd/user/sync@.service": "[Service]\n",
+	})
+	states["sync@docs.service"] = [2]string{"not-found", "inactive"} // tracked template, not linked yet
+	f.Config.Services = []string{"ok.service", "stopped.service", "off.timer", "static.service", "missing.service", "broken.service", "sync@docs.service"}
 	todo, note := f.checkServices()
 	var units []string
 	for _, s := range todo {
 		units = append(units, s.unit)
 	}
-	if note != "" || strings.Join(units, " ") != "stopped.service off.timer missing.service broken.service" {
+	if note != "" || strings.Join(units, " ") != "stopped.service off.timer missing.service broken.service sync@docs.service" {
 		t.Fatalf("todo = %v, note %q", units, note)
+	}
+	for _, s := range todo {
+		if s.found != (s.unit != "missing.service") {
+			t.Errorf("%s: found = %v", s.unit, s.found)
+		}
 	}
 
 	calls = nil
-	changed, skipped := startServices(todo)
-	if changed != 3 || skipped != 1 {
-		t.Errorf("changed %d, skipped %d; want 3 and 1", changed, skipped)
+	changed, skipped := f.startServices(todo)
+	if changed != 3 || skipped != 2 { // missing.service: no unit file; broken.service: enable fails
+		t.Errorf("changed %d, skipped %d; want 3 and 2", changed, skipped)
 	}
 	if calls[0] != "daemon-reload" || calls[1] != "enable --now stopped.service" {
 		t.Errorf("calls = %v", calls)
+	}
+	for _, c := range calls {
+		if c == "enable --now missing.service" {
+			t.Error("a unit with no file anywhere must not be handed to systemctl enable")
+		}
 	}
 
 	systemctl = func(args ...string) (string, error) { return "", fmt.Errorf("systemctl not found") }
@@ -671,9 +685,7 @@ func TestSeedFiles(t *testing.T) {
 		".config/app/preset.json": "fleet preset\n",
 		".config/old/state.json":  "was linked\n",
 	})
-	for _, rel := range []string{".config/app/state.json", ".config/app/preset.json", ".config/old/state.json"} {
-		f.Config.Files[rel] = "seed"
-	}
+	f.Config.Files.Seed = []string{".config/app/state.json", ".config/app/preset.json", ".config/old/state.json"}
 	// The app made its own preset on install; old/state.json was a link before.
 	write(t, f.dst(".config/app/preset.json"), "app's own preset\n")
 	if err := place(f.src(".config/old/state.json"), f.dst(".config/old/state.json")); err != nil {
@@ -752,5 +764,85 @@ func TestSeedFiles(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(f.src(".config/app/state.json")); string(got) != "the app moved on\n" {
 		t.Errorf("rig add --force should refresh the fleet's copy: %q", got)
+	}
+}
+
+func TestFileModes(t *testing.T) {
+	f := testFleet(t, map[string]string{
+		".zshrc":                "z\n",
+		".config/app/a.json":    "a\n",
+		".config/app/keep.conf": "k\n",
+		".config/nvim/init.lua": "n\n",
+	})
+	f.Config.Files.Append = []string{".zshrc"}
+	f.Config.Files.Seed = []string{".config/app/"}           // a folder: everything in it
+	f.Config.Files.Print = []string{".config/app/keep.conf"} // more specific than the folder
+	for rel, want := range map[string]string{
+		".zshrc": "append", ".config/app/a.json": "seed", ".config/app/keep.conf": "print",
+		".config/nvim/init.lua": "link", ".config/application/x": "link",
+	} {
+		if got := f.mode(rel); got != want {
+			t.Errorf("mode(%s) = %s, want %s", rel, got, want)
+		}
+	}
+	if p := f.configProblems(); len(p) != 0 {
+		t.Errorf("unexpected problems: %v", p)
+	}
+
+	f.Config.Files.Append = append(f.Config.Files.Append, ".config/gone.conf", ".config/app/keep.conf")
+	f.Config.Apps = map[string]App{"tool": {Files: []string{".config/tool"}}}
+	got := strings.Join(f.configProblems(), "\n")
+	for _, want := range []string{"append lists .config/gone.conf", "keep.conf under both append and print", "[apps.tool] files lists .config/tool"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("problems should mention %q:\n%s", want, got)
+		}
+	}
+	if err := f.checkConfig(); err == nil {
+		t.Error("checkConfig should fail when there are problems")
+	}
+}
+
+func TestOldFilesFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "machine.toml")
+	write(t, path, "[files]\n\".zshrc\" = \"append\"\n")
+	var c Config
+	err := decodeConfig(path, &c)
+	if err == nil || !strings.Contains(err.Error(), `append = [".zshrc"]`) {
+		t.Fatalf("the old [files] form should fail with the new form shown, got %v", err)
+	}
+	write(t, path, "[files]\nappend = [\".zshrc\"]\nseed = [\".config/x\"]\n")
+	c = Config{}
+	if err := decodeConfig(path, &c); err != nil || c.Files.Append[0] != ".zshrc" || c.Files.Seed[0] != ".config/x" {
+		t.Fatalf("new form: %v %+v", err, c.Files)
+	}
+}
+
+func TestInstallLeavesConfigToApply(t *testing.T) {
+	f := testFleet(t, map[string]string{".config/tool/conf": "tracked\n"})
+	log := filepath.Join(t.TempDir(), "ran")
+	f.Config.Apps = map[string]App{
+		"tool":   {Setup: []string{"echo tool >> " + log}},
+		"broken": {Setup: []string{"false"}},
+		"after":  {Setup: []string{"echo after >> " + log}},
+	}
+
+	// rig install <app>: the setup runs, the tracked config stays put.
+	if err := f.installApp("tool", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(f.dst(".config/tool/conf")); err == nil {
+		t.Error("rig install <app> must not put config files in place")
+	}
+	if err := f.installApp("nothing", nil); err == nil {
+		t.Error("an app with no package and no setup should be an error")
+	}
+
+	// One failing setup doesn't stop the others, and the failure is returned.
+	err := f.installAll(nil)
+	if err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("installAll should report the broken setup, got %v", err)
+	}
+	if data, _ := os.ReadFile(log); !strings.Contains(string(data), "after") {
+		t.Errorf("setups after a failure should still run, log: %q", data)
 	}
 }

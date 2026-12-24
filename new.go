@@ -84,7 +84,7 @@ Next:
      in AGENTS.md if you work with an agent.
   2. Commit, and push to a PRIVATE remote.
   3. On each machine: clone it, then rig init <branch> (or switch to the
-     machine's branch), rig plan, rig install, rig apply.
+     machine's branch), rig plan, rig apply.
 
 Run rig guide for the rules of working in a fleet.
 `, dir)

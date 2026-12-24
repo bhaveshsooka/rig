@@ -78,7 +78,6 @@ func testFleet(t *testing.T, files map[string]string) *Fleet {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	f := &Fleet{Root: filepath.Join(dir, "fleet"), Home: filepath.Join(dir, "home"), Branch: "home-test-linux"}
-	f.Config.Files = map[string]string{}
 	for rel, content := range files {
 		write(t, f.src(rel), content)
 	}
@@ -136,8 +135,8 @@ func TestPlanAndApply(t *testing.T) {
 		".config/hypr/b.conf": "bind = SUPER, X\n",
 		".config/code.json":   `"a": 1`,
 	})
-	f.Config.Files[".config/hypr/b.conf"] = "append"
-	f.Config.Files[".config/code.json"] = "print"
+	f.Config.Files.Append = []string{".config/hypr/b.conf"}
+	f.Config.Files.Print = []string{".config/code.json"}
 	write(t, f.dst(".config/git/config"), "same\n")
 	write(t, f.dst(".config/foo/foo.ini"), "my own foo\n")
 	write(t, f.dst(".config/hypr/b.conf"), "# omarchy's stuff\n")
@@ -495,27 +494,433 @@ func TestServices(t *testing.T) {
 		return "", fmt.Errorf("unexpected call %v", args)
 	}
 
-	f := &Fleet{Config: Config{Services: []string{"ok.service", "stopped.service", "off.timer", "static.service", "missing.service", "broken.service"}}}
+	f := testFleet(t, map[string]string{
+		".config/systemd/user/off.timer":     "[Timer]\n",
+		".config/systemd/user/sync@.service": "[Service]\n",
+	})
+	states["sync@docs.service"] = [2]string{"not-found", "inactive"} // tracked template, not linked yet
+	f.Config.Services = []string{"ok.service", "stopped.service", "off.timer", "static.service", "missing.service", "broken.service", "sync@docs.service"}
 	todo, note := f.checkServices()
 	var units []string
 	for _, s := range todo {
 		units = append(units, s.unit)
 	}
-	if note != "" || strings.Join(units, " ") != "stopped.service off.timer missing.service broken.service" {
+	if note != "" || strings.Join(units, " ") != "stopped.service off.timer missing.service broken.service sync@docs.service" {
 		t.Fatalf("todo = %v, note %q", units, note)
+	}
+	for _, s := range todo {
+		if s.found != (s.unit != "missing.service") {
+			t.Errorf("%s: found = %v", s.unit, s.found)
+		}
 	}
 
 	calls = nil
-	changed, skipped := startServices(todo)
-	if changed != 3 || skipped != 1 {
-		t.Errorf("changed %d, skipped %d; want 3 and 1", changed, skipped)
+	changed, skipped := f.startServices(todo)
+	if changed != 3 || skipped != 2 { // missing.service: no unit file; broken.service: enable fails
+		t.Errorf("changed %d, skipped %d; want 3 and 2", changed, skipped)
 	}
 	if calls[0] != "daemon-reload" || calls[1] != "enable --now stopped.service" {
 		t.Errorf("calls = %v", calls)
+	}
+	for _, c := range calls {
+		if c == "enable --now missing.service" {
+			t.Error("a unit with no file anywhere must not be handed to systemctl enable")
+		}
 	}
 
 	systemctl = func(args ...string) (string, error) { return "", fmt.Errorf("systemctl not found") }
 	if todo, note := f.checkServices(); len(todo) != 0 || !strings.Contains(note, "not found") {
 		t.Errorf("without systemd: todo %v, note %q", todo, note)
+	}
+}
+
+func TestSetupRunsOnce(t *testing.T) {
+	f := testFleet(t, map[string]string{".bashrc": "x"})
+	log := filepath.Join(t.TempDir(), "ran")
+	f.Config.Apps = map[string]App{
+		"tool":    {Setup: []string{"echo tool >> " + log}},
+		"gui":     {Setup: []string{"echo gui >> " + log}},
+		"configs": {Files: []string{".bashrc"}},
+	}
+	ran := func() string {
+		data, _ := os.ReadFile(log)
+		return string(data)
+	}
+	pending := func(pkgs []pkgStatus) string {
+		todo, err := f.pendingSetups(pkgs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range todo {
+			out = append(out, fmt.Sprintf("%s changed=%v waiting=%v", c.app, c.changed, c.waiting))
+		}
+		return strings.Join(out, "; ")
+	}
+
+	if got, want := pending(nil), "gui changed=false waiting=false; tool changed=false waiting=false"; got != want {
+		t.Fatalf("pending on a new machine = %q, want %q", got, want)
+	}
+	notYet := []pkgStatus{{manager: &managers[0], bin: "x", wanted: []string{"gui"}, missing: []string{"gui"}}}
+	if got := pending(notYet); !strings.Contains(got, "gui changed=false waiting=true") {
+		t.Fatalf("an app whose package is missing should wait: %q", got)
+	}
+
+	if err := f.installAll(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.installAll(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(); got != "gui\ntool\n" {
+		t.Fatalf("two rig installs ran %q, want each setup once", got)
+	}
+
+	// rig apply rewrites the state; the setup record must survive it.
+	if err := f.recordLinks(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pending(nil); got != "" {
+		t.Fatalf("pending after apply = %q, want none", got)
+	}
+
+	f.Config.Apps["tool"] = App{Setup: []string{"echo tool2 >> " + log}}
+	if got := pending(nil); got != "tool changed=true waiting=false" {
+		t.Fatalf("pending after a command changed = %q", got)
+	}
+	if err := f.installAll(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran(); got != "gui\ntool\ntool2\n" {
+		t.Fatalf("changed setup ran %q", got)
+	}
+
+	f.Config.Apps["broken"] = App{Setup: []string{"false"}}
+	if err := f.installAll(nil); err == nil {
+		t.Fatal("a failing setup should fail rig install")
+	}
+	if got := pending(nil); got != "broken changed=false waiting=false" {
+		t.Fatalf("a failed setup should stay pending: %q", got)
+	}
+}
+
+func TestInitInLiveCheckout(t *testing.T) {
+	gitIdentity(t)
+	dir := t.TempDir()
+	fleet := filepath.Join(dir, "fleet")
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("RIG_FLEET", "")
+	if err := cmdNew([]string{fleet}); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(fleet)
+	branchOf := func(path string) string {
+		b, _ := git(path, "branch", "--show-current")
+		return b
+	}
+
+	// Nothing applied yet: the branch is for this machine, so the checkout becomes it.
+	if err := cmdInit([]string{"home-desk-arch"}); err != nil {
+		t.Fatal(err)
+	}
+	if b := branchOf(fleet); b != "home-desk-arch" {
+		t.Fatalf("first init should switch to the new branch, on %q", b)
+	}
+
+	// rig apply has run from here: it's the live checkout.
+	write(t, filepath.Join(dir, "state", "rig", "state.json"), fmt.Sprintf(`{"links":[],"fleet":%q,"branch":"home-desk-arch"}`, fleet))
+
+	if err := cmdInit([]string{"home-laptop-arch"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdInit([]string{"work-laptop-arch", "--from", "home-desk-arch"}); err != nil {
+		t.Fatal(err)
+	}
+	if b := branchOf(fleet); b != "home-desk-arch" {
+		t.Errorf("the live checkout must stay on its branch, on %q", b)
+	}
+	for branch, scaffolded := range map[string]bool{"home-laptop-arch": true, "work-laptop-arch": false} {
+		wt := fleet + "--" + branch
+		if b := branchOf(wt); b != branch {
+			t.Errorf("worktree %s is on %q, want %s", wt, b, branch)
+		}
+		subject, _ := git(wt, "log", "-1", "--format=%s")
+		if got := subject == "init "+branch; got != scaffolded {
+			t.Errorf("%s: last commit %q, scaffold commit expected: %v", branch, subject, scaffolded)
+		}
+		if up, err := git(wt, "rev-parse", "--abbrev-ref", branch+"@{u}"); err == nil {
+			t.Errorf("%s must not track another branch, tracks %s", branch, up)
+		}
+	}
+	if err := cmdInit([]string{"home-laptop-arch"}); err == nil {
+		t.Error("an existing branch must be refused")
+	}
+}
+
+func TestFindFleetRoot(t *testing.T) {
+	gitIdentity(t)
+	live, worktree, elsewhere := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{live, worktree} {
+		if _, err := git(dir, "init", "-q"); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, configFile), "")
+	}
+	t.Setenv("RIG_FLEET", live)
+
+	t.Chdir(filepath.Join(worktree))
+	if got, err := findFleetRoot(); err != nil || !sameDir(got, worktree) {
+		t.Errorf("inside another checkout of the fleet: got %q %v, want %s", got, err, worktree)
+	}
+	t.Chdir(elsewhere)
+	if got, err := findFleetRoot(); err != nil || !sameDir(got, live) {
+		t.Errorf("outside any fleet: got %q %v, want RIG_FLEET %s", got, err, live)
+	}
+}
+
+func TestSeedFiles(t *testing.T) {
+	f := testFleet(t, map[string]string{
+		".config/app/state.json":  "seed\n",
+		".config/app/preset.json": "fleet preset\n",
+		".config/old/state.json":  "was linked\n",
+	})
+	f.Config.Files.Seed = []string{".config/app/state.json", ".config/app/preset.json", ".config/old/state.json"}
+	// The app made its own preset on install; old/state.json was a link before.
+	write(t, f.dst(".config/app/preset.json"), "app's own preset\n")
+	if err := place(f.src(".config/old/state.json"), f.dst(".config/old/state.json")); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := f.loadState()
+	st.Links = []string{".config/old/state.json"}
+	if err := f.saveState(st); err != nil {
+		t.Fatal(err)
+	}
+
+	p := plan(t, f)
+	if p[".config/app/state.json"].Kind != kindSeed {
+		t.Errorf("missing seed file: got %+v", p[".config/app/state.json"])
+	}
+	if p[".config/app/preset.json"].Kind != kindConflict {
+		t.Errorf("a file the app made itself should be a conflict: got %+v", p[".config/app/preset.json"])
+	}
+	if a := p[".config/old/state.json"]; a.Kind != kindSeed {
+		t.Errorf("rig's old link should become a copy: got %+v", a)
+	}
+	actions, _ := f.planFiles()
+	for _, a := range actions {
+		if a.Kind == kindRemove {
+			t.Errorf("seed files must not be removed as stale links: %+v", a)
+		}
+	}
+
+	// Without --force: seeded, the old link becomes a copy, the app's preset stays.
+	if _, _, _, err := f.applyFiles(actions, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".config/app/state.json", ".config/old/state.json"} {
+		if f.isSymlink(f.dst(rel)) {
+			t.Errorf("%s should be a copy, not a link", rel)
+		}
+		if same, _ := sameContent(f.src(rel), f.dst(rel)); !same {
+			t.Errorf("%s should match the fleet's copy", rel)
+		}
+	}
+	if got, _ := os.ReadFile(f.dst(".config/app/preset.json")); string(got) != "app's own preset\n" {
+		t.Errorf("apply without --force changed the app's preset: %q", got)
+	}
+
+	// The app changes its seeded state: that's not a conflict, and the fleet is untouched.
+	write(t, f.dst(".config/app/state.json"), "the app moved on\n")
+	if a := plan(t, f)[".config/app/state.json"]; a.Kind != kindOK {
+		t.Errorf("a seeded file the app changed should be ok: got %+v", a)
+	}
+	if got, _ := os.ReadFile(f.src(".config/app/state.json")); string(got) != "seed\n" {
+		t.Errorf("the fleet's copy changed: %q", got)
+	}
+
+	// --force seeds over the app's preset, backing it up.
+	actions, _ = f.planFiles()
+	_, _, b, err := f.applyFiles(actions, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(f.dst(".config/app/preset.json")); string(got) != "fleet preset\n" || f.isSymlink(f.dst(".config/app/preset.json")) {
+		t.Errorf("--force should copy the fleet's preset in: %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b.dir, ".config/app/preset.json")); string(got) != "app's own preset\n" {
+		t.Errorf("the app's preset should be backed up: %q", got)
+	}
+	if got, _ := os.ReadFile(f.dst(".config/app/state.json")); string(got) != "the app moved on\n" {
+		t.Errorf("--force must not reseed a file the app owns: %q", got)
+	}
+
+	// rig add copies a seed file into the fleet and leaves the app's file alone.
+	if err := f.addFile(".config/app/state.json", true); err != nil {
+		t.Fatal(err)
+	}
+	if f.isSymlink(f.dst(".config/app/state.json")) {
+		t.Error("rig add must not link a seed file")
+	}
+	if got, _ := os.ReadFile(f.src(".config/app/state.json")); string(got) != "the app moved on\n" {
+		t.Errorf("rig add --force should refresh the fleet's copy: %q", got)
+	}
+}
+
+func TestFileModes(t *testing.T) {
+	f := testFleet(t, map[string]string{
+		".zshrc":                "z\n",
+		".config/app/a.json":    "a\n",
+		".config/app/keep.conf": "k\n",
+		".config/nvim/init.lua": "n\n",
+	})
+	f.Config.Files.Append = []string{".zshrc"}
+	f.Config.Files.Seed = []string{".config/app/"}           // a folder: everything in it
+	f.Config.Files.Print = []string{".config/app/keep.conf"} // more specific than the folder
+	for rel, want := range map[string]string{
+		".zshrc": "append", ".config/app/a.json": "seed", ".config/app/keep.conf": "print",
+		".config/nvim/init.lua": "link", ".config/application/x": "link",
+	} {
+		if got := f.mode(rel); got != want {
+			t.Errorf("mode(%s) = %s, want %s", rel, got, want)
+		}
+	}
+	if p := f.configProblems(); len(p) != 0 {
+		t.Errorf("unexpected problems: %v", p)
+	}
+
+	f.Config.Files.Append = append(f.Config.Files.Append, ".config/gone.conf", ".config/app/keep.conf")
+	f.Config.Apps = map[string]App{"tool": {Files: []string{".config/tool"}}}
+	got := strings.Join(f.configProblems(), "\n")
+	for _, want := range []string{"append lists .config/gone.conf", "keep.conf under both append and print", "[apps.tool] files lists .config/tool"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("problems should mention %q:\n%s", want, got)
+		}
+	}
+	if err := f.checkConfig(); err == nil {
+		t.Error("checkConfig should fail when there are problems")
+	}
+}
+
+func TestOldFilesFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "machine.toml")
+	write(t, path, "[files]\n\".zshrc\" = \"append\"\n")
+	var c Config
+	err := decodeConfig(path, &c)
+	if err == nil || !strings.Contains(err.Error(), `append = [".zshrc"]`) {
+		t.Fatalf("the old [files] form should fail with the new form shown, got %v", err)
+	}
+	write(t, path, "[files]\nappend = [\".zshrc\"]\nseed = [\".config/x\"]\n")
+	c = Config{}
+	if err := decodeConfig(path, &c); err != nil || c.Files.Append[0] != ".zshrc" || c.Files.Seed[0] != ".config/x" {
+		t.Fatalf("new form: %v %+v", err, c.Files)
+	}
+}
+
+func TestInstallLeavesConfigToApply(t *testing.T) {
+	f := testFleet(t, map[string]string{".config/tool/conf": "tracked\n"})
+	log := filepath.Join(t.TempDir(), "ran")
+	f.Config.Apps = map[string]App{
+		"tool":   {Setup: []string{"echo tool >> " + log}},
+		"broken": {Setup: []string{"false"}},
+		"after":  {Setup: []string{"echo after >> " + log}},
+	}
+
+	// rig install <app>: the setup runs, the tracked config stays put.
+	if err := f.installApp("tool", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(f.dst(".config/tool/conf")); err == nil {
+		t.Error("rig install <app> must not put config files in place")
+	}
+	if err := f.installApp("nothing", nil); err == nil {
+		t.Error("an app with no package and no setup should be an error")
+	}
+
+	// One failing setup doesn't stop the others, and the failure is returned.
+	err := f.installAll(nil)
+	if err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("installAll should report the broken setup, got %v", err)
+	}
+	if data, _ := os.ReadFile(log); !strings.Contains(string(data), "after") {
+		t.Errorf("setups after a failure should still run, log: %q", data)
+	}
+}
+
+func TestShellInstallsFirst(t *testing.T) {
+	f := testFleet(t, nil)
+	f.Config.Shell = "zsh"
+	log := filepath.Join(t.TempDir(), "installed")
+	fake := &manager{name: "fake", install: []string{"sh", "-c", `echo "$@" >> ` + log, "sh"}}
+	pkgs := []pkgStatus{
+		{manager: fake, bin: "fake", wanted: []string{"git", "zsh", "fzf"}, missing: []string{"git", "zsh", "fzf"}},
+	}
+	if !f.shellListed(pkgs) {
+		t.Fatal("zsh is listed")
+	}
+	if err := f.installAll(pkgs); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(log)
+	if got := string(data); got != "zsh\ngit fzf\n" {
+		t.Fatalf("install order = %q, want zsh alone first, then the rest", got)
+	}
+	if pkgs[0].missing[1] != "zsh" {
+		t.Error("installShellFirst must not change the caller's lists")
+	}
+}
+
+func TestVersions(t *testing.T) {
+	for _, c := range []struct {
+		a, b  string
+		newer bool
+	}{
+		{"v0.3.1", "v0.3.0", true}, {"v0.10.0", "v0.9.9", true}, {"v1.0.0", "0.9.0", true},
+		{"v0.3.0", "v0.3.0", false}, {"v0.2.9", "v0.3.0", false},
+		{"v0.4.0-rc1", "v0.3.0", false}, {"v0.4.0", "dev", false}, {"", "v0.3.0", false},
+	} {
+		if got := newerVersion(c.a, c.b); got != c.newer {
+			t.Errorf("newerVersion(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestUpdateCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "update-check.json")
+	calls := 0
+	saved := fetchLatest
+	defer func() { fetchLatest = saved }()
+	fetchLatest = func() (string, error) { calls++; return "v0.4.0", nil }
+
+	var out strings.Builder
+	checkForUpdate(path, "v0.3.0", &out)()
+	if calls != 1 || !strings.Contains(out.String(), "rig 0.4.0 is available (you have 0.3.0)") {
+		t.Fatalf("first run: calls %d, notice %q", calls, out.String())
+	}
+
+	// Within a day: no request, the cached answer still gives the notice.
+	out.Reset()
+	checkForUpdate(path, "v0.3.0", &out)()
+	if calls != 1 || !strings.Contains(out.String(), "0.4.0 is available") {
+		t.Fatalf("cached run: calls %d, notice %q", calls, out.String())
+	}
+
+	// Up to date: nothing printed.
+	out.Reset()
+	checkForUpdate(path, "v0.4.0", &out)()
+	if out.String() != "" {
+		t.Errorf("up to date, but printed %q", out.String())
+	}
+
+	// A day later and offline: one try, the last answer kept, nothing fails.
+	write(t, path, `{"checked":"2000-01-01T00:00:00Z","latest":"v0.4.0"}`)
+	fetchLatest = func() (string, error) { calls++; return "", fmt.Errorf("offline") }
+	out.Reset()
+	checkForUpdate(path, "v0.3.0", &out)()
+	if calls != 2 || !strings.Contains(out.String(), "0.4.0 is available") {
+		t.Errorf("offline run: calls %d, notice %q", calls, out.String())
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "2000-01-01") {
+		t.Error("a failed check should still record the time, so rig doesn't retry every run")
 	}
 }

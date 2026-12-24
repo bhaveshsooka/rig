@@ -5,14 +5,16 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
 // --- rig plan / apply ---
 
 func cmdPlan(args []string) error {
-	_, flags, err := parseArgs(args, []string{"ignore-host"}, nil)
+	_, flags, err := parseArgs(args, []string{"ignore-host", "diff"}, nil)
 	if err != nil {
 		return err
 	}
@@ -33,7 +35,18 @@ func cmdPlan(args []string) error {
 	}
 
 	fmt.Printf("Machine %s  (fleet: %s)\n", f.Branch, f.Root)
-	printFiles(actions)
+	if problems := f.configProblems(); len(problems) > 0 {
+		fmt.Printf("\nConfig problems (apply and install won't run until they're fixed)\n")
+		for _, p := range problems {
+			fmt.Println("  !", p)
+		}
+	}
+	printFiles(actions, flags["diff"] == "true")
+	if flags["diff"] == "true" {
+		if err := f.printDiffs(actions); err != nil {
+			return err
+		}
+	}
 	if dirs := f.missingDirs(); len(dirs) > 0 {
 		fmt.Println("\nDirs")
 		for _, d := range dirs {
@@ -49,8 +62,12 @@ func cmdPlan(args []string) error {
 	}
 	if sh.needsChange() {
 		fmt.Printf("\nShell\n  ~ login shell %s -> %s", sh.current, sh.want)
-		if sh.path == "" {
-			fmt.Printf("  (not installed yet; rig install first)")
+		switch {
+		case sh.path != "":
+		case f.shellListed(pkgs):
+			fmt.Printf("  (not installed yet; rig apply installs it first)")
+		default:
+			fmt.Printf("  (not installed, and not in %s)", packageFile)
 		}
 		fmt.Println()
 	}
@@ -61,6 +78,11 @@ func cmdPlan(args []string) error {
 	printLocal(local)
 	printServices(f.checkServices())
 	printPackages(pkgs)
+	setups, err := f.pendingSetups(pkgs)
+	if err != nil {
+		return err
+	}
+	printSetups(setups)
 	return nil
 }
 
@@ -76,7 +98,24 @@ func cmdApply(args []string) error {
 	if err := f.checkMachine(flags["ignore-host"] == "true"); err != nil {
 		return err
 	}
+	if err := f.checkConfig(); err != nil {
+		return err
+	}
 	force := flags["force"] == "true"
+
+	// Packages and their setups first: setups such as oh-my-zsh write the
+	// starting files (.zshrc) that tracked config then goes into or over. A
+	// failed install doesn't stop the rest: the configs still go in place.
+	pkgs, err := f.packageStatus()
+	if err != nil {
+		return err
+	}
+	installErr := f.installAll(pkgs)
+	if installErr != nil {
+		fmt.Println("  ! install:", strings.ReplaceAll(installErr.Error(), "\n", "\n  ! install: "))
+	}
+	fmt.Println()
+
 	actions, err := f.planFiles()
 	if err != nil {
 		return err
@@ -145,8 +184,11 @@ func cmdApply(args []string) error {
 	if note != "" {
 		fmt.Println("  ", note)
 	}
-	c, s := startServices(todo)
+	c, s := f.startServices(todo)
 	changed, skipped = changed+c, skipped+s
+	if installErr != nil {
+		skipped++
+	}
 	printSummary(changed, skipped, b, force)
 	return nil
 }
@@ -154,11 +196,15 @@ func cmdApply(args []string) error {
 // applyFiles carries out planned file actions, printing each change.
 func (f *Fleet) applyFiles(actions []Action, force bool) (changed, skipped int, b *backup, err error) {
 	b = f.newBackup()
+	var seeded []string
 	for _, a := range actions {
 		// Decide before applying: applying changes what canForce sees.
 		skip := a.Kind == kindConflict && !(force && f.canForce(a))
 		if err := f.applyAction(a, force, b); err != nil {
 			return changed, skipped, b, fmt.Errorf("%s: %w", a.Rel, err)
+		}
+		if f.mode(a.Rel) == "seed" && !skip {
+			seeded = append(seeded, a.Rel)
 		}
 		switch {
 		case a.Kind == kindOK:
@@ -177,7 +223,10 @@ func (f *Fleet) applyFiles(actions []Action, force bool) (changed, skipped int, 
 			changed++
 		}
 	}
-	return changed, skipped, b, f.recordLinks()
+	if err := f.recordLinks(); err != nil {
+		return changed, skipped, b, err
+	}
+	return changed, skipped, b, f.markSeeded(seeded)
 }
 
 func printSummary(changed, skipped int, b *backup, force bool) {
@@ -187,14 +236,15 @@ func printSummary(changed, skipped int, b *backup, force bool) {
 	}
 	fmt.Println()
 	if skipped > 0 && !force {
-		fmt.Println("For a conflict: rig add --force <path> keeps your file, rig apply --force takes the fleet's.")
+		fmt.Println("For a conflict: rig plan --diff shows the difference, rig add --force <path> keeps your file,")
+		fmt.Println("rig apply --force takes the fleet's.")
 	}
 }
 
 // --- rig install ---
 
 func cmdInstall(args []string) error {
-	apps, flags, err := parseArgs(args, []string{"force", "ignore-host"}, nil)
+	apps, flags, err := parseArgs(args, []string{"ignore-host"}, nil)
 	if err != nil {
 		return err
 	}
@@ -205,6 +255,9 @@ func cmdInstall(args []string) error {
 	if err := f.checkMachine(flags["ignore-host"] == "true"); err != nil {
 		return err
 	}
+	if err := f.checkConfig(); err != nil {
+		return err
+	}
 	pkgs, err := f.packageStatus()
 	if err != nil {
 		return err
@@ -213,7 +266,7 @@ func cmdInstall(args []string) error {
 		return f.installAll(pkgs)
 	}
 	for _, name := range apps {
-		if err := f.installApp(name, pkgs, flags["force"] == "true"); err != nil {
+		if err := f.installApp(name, pkgs); err != nil {
 			return err
 		}
 	}
@@ -221,12 +274,22 @@ func cmdInstall(args []string) error {
 }
 
 // installAll installs every missing package, then runs the setup commands of
-// the apps it just installed.
+// the apps it just installed and of any app whose setup hasn't run on this
+// machine yet, or has changed since (see pendingSetups). A failure doesn't
+// stop the rest; all of them are returned together.
 func (f *Fleet) installAll(pkgs []pkgStatus) error {
 	if len(pkgs) == 0 {
 		fmt.Println("No packages listed in", packageFile)
 	}
+	var failed []error
 	var installed []string
+	pkgs, shellDone, err := f.installShellFirst(pkgs)
+	if err != nil {
+		failed = append(failed, err)
+	}
+	if shellDone {
+		installed = append(installed, f.Config.Shell)
+	}
 	for _, s := range pkgs {
 		switch {
 		case s.bin == "":
@@ -236,22 +299,53 @@ func (f *Fleet) installAll(pkgs []pkgStatus) error {
 		default:
 			fmt.Printf("%s: installing %d missing\n", s.manager.name, len(s.missing))
 			if err := s.installMissing(); err != nil {
-				return err
+				failed = append(failed, fmt.Errorf("%s: %w", s.manager.name, err))
+				continue
 			}
 			installed = append(installed, s.missing...)
 		}
 	}
-	for _, name := range installed {
-		if err := f.runSetup(name); err != nil {
+	if len(installed) > 0 {
+		var err error
+		if pkgs, err = f.packageStatus(); err != nil {
 			return err
 		}
 	}
-	return nil
+	todo, err := f.pendingSetups(pkgs)
+	if err != nil {
+		return err
+	}
+	run := map[string]bool{}
+	for _, name := range installed {
+		run[name] = true
+	}
+	for _, c := range todo {
+		if c.waiting {
+			fmt.Printf("%s setup: skipped, its package isn't installed\n", c.app)
+			continue
+		}
+		run[c.app] = true
+	}
+	var names []string
+	for name := range run {
+		if len(f.Config.Apps[name].Setup) > 0 {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Printf("== %s setup\n", name)
+		if err := f.runSetup(name); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
 }
 
-// installApp sets up one app: its package if missing, its config files, then
-// its setup commands. Nothing else in the fleet is touched.
-func (f *Fleet) installApp(name string, pkgs []pkgStatus, force bool) error {
+// installApp installs one app: its package if missing, then its setup
+// commands (plugins and the like, with their own default config). Tracked
+// config files are rig apply's job; installApp never touches them.
+func (f *Fleet) installApp(name string, pkgs []pkgStatus) error {
 	fmt.Printf("== %s\n", name)
 	var pkg *pkgStatus
 	for i := range pkgs {
@@ -259,26 +353,12 @@ func (f *Fleet) installApp(name string, pkgs []pkgStatus, force bool) error {
 			pkg = &pkgs[i]
 		}
 	}
-
-	all, err := f.planFiles()
-	if err != nil {
-		return err
-	}
-	paths := f.appPaths(name)
-	var actions []Action
-	for _, a := range all {
-		if belongsTo(a.Rel, paths) {
-			actions = append(actions, a)
-		}
-	}
-	if pkg == nil && len(actions) == 0 {
-		return fmt.Errorf("%s is not in %s and has no files under home/%s; add it to [apps] in %s if its files live elsewhere",
-			name, packageFile, strings.Join(paths, ", home/"), machineFile)
-	}
-
 	switch {
+	case pkg == nil && len(f.Config.Apps[name].Setup) == 0:
+		return fmt.Errorf("%s is not in %s and has no setup under [apps.%s] in %s; nothing to install",
+			name, packageFile, name, machineFile)
 	case pkg == nil:
-		fmt.Println("  no package listed; configs only")
+		fmt.Println("  no package listed; setup only")
 	case pkg.bin == "":
 		return fmt.Errorf("%s is listed under %s, which isn't on this machine", name, pkg.manager.name)
 	case contains(pkg.missing, name):
@@ -290,15 +370,20 @@ func (f *Fleet) installApp(name string, pkgs []pkgStatus, force bool) error {
 	default:
 		fmt.Println("  package already installed")
 	}
-
-	changed, skipped, b, err := f.applyFiles(actions, force)
-	if err != nil {
-		return err
-	}
 	if err := f.runSetup(name); err != nil {
 		return err
 	}
-	printSummary(changed, skipped, b, force)
+
+	actions, err := f.planFiles()
+	if err != nil {
+		return err
+	}
+	for _, a := range actions {
+		if a.Kind != kindOK && belongsTo(a.Rel, f.appPaths(name)) {
+			fmt.Println("  its config isn't all in place yet; rig apply puts it there")
+			break
+		}
+	}
 	return nil
 }
 
@@ -331,6 +416,9 @@ func cmdStatus(args []string) error {
 				fmt.Printf("  %d commit(s) on the remote not pulled; run rig sync\n", behind)
 			}
 		}
+	}
+	if n := len(f.configProblems()); n > 0 {
+		fmt.Printf("  %d config problem(s); run rig plan\n", n)
 	}
 	if f.Branch != "main" {
 		if n, err := git(f.Root, "rev-list", "--count", "HEAD.."+mainRef(f.Root)); err == nil && n != "0" {
@@ -389,13 +477,22 @@ func cmdAdd(args []string) error {
 		}
 		rels = append(rels, found...)
 	}
+	var seeded []string
 	for _, rel := range rels {
 		if err := f.addFile(rel, flags["force"] == "true"); err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
-		fmt.Println("  + added   ", rel)
+		if f.mode(rel) == "seed" {
+			seeded = append(seeded, rel)
+			fmt.Println("  + added   ", rel, "(seed: copied, your file stays as it is)")
+		} else {
+			fmt.Println("  + added   ", rel)
+		}
 	}
 	if err := f.recordLinks(); err != nil {
+		return err
+	}
+	if err := f.markSeeded(seeded); err != nil {
 		return err
 	}
 	fmt.Println("Now commit them with: rig save \"message\"")
@@ -447,12 +544,13 @@ func (f *Fleet) filesToAdd(path string) ([]string, error) {
 }
 
 // addFile copies a file into the fleet's home/ and puts a link in its place.
+// A seed-mode file is only copied: the app keeps its own.
 func (f *Fleet) addFile(rel string, force bool) error {
 	if src, isLocal := f.Config.Local[rel]; isLocal {
 		return fmt.Errorf("listed under [local], so it must not be committed; keep it at %s", f.expand(src))
 	}
-	if m := f.mode(rel); m != "link" {
-		return fmt.Errorf("set to %q in %s; edit the fleet's copy directly", m, machineFile)
+	if m := f.mode(rel); m != "link" && m != "seed" {
+		return fmt.Errorf("listed under %s in %s; edit the fleet's copy directly", m, machineFile)
 	}
 	src, dst := f.src(rel), f.dst(rel)
 	if _, err := os.Stat(src); err == nil && !force {
@@ -464,10 +562,65 @@ func (f *Fleet) addFile(rel string, force bool) error {
 	if err := copyFile(dst, src); err != nil {
 		return err
 	}
-	if useCopies {
+	if useCopies || f.mode(rel) == "seed" {
 		return nil // the file stays where it is; the fleet now has a copy
 	}
 	return replace(src, dst)
+}
+
+// --- diffs (rig plan --diff) ---
+
+// printDiffs shows, git-style, how each conflicting file on this machine
+// differs from the fleet's copy. Links and folders get a one-line note.
+func (f *Fleet) printDiffs(actions []Action) error {
+	for _, a := range actions {
+		if a.Kind != kindConflict {
+			continue
+		}
+		dst := f.dst(a.Rel)
+		info, err := os.Lstat(dst)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			fmt.Printf("\n== %s: %s\n", a.Rel, a.Detail)
+			continue
+		}
+		fmt.Printf("\n== %s  (- this machine, + the fleet)\n", a.Rel)
+		if err := gitDiff(a.Rel, dst, f.src(a.Rel)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// gitDiff prints a git-style diff of two files, labelled machine/<rel> and
+// fleet/<rel> rather than their full paths: git runs on copies in a temp dir.
+func gitDiff(rel, machine, fleet string) error {
+	tmp, err := os.MkdirTemp("", "rig-diff-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	a, b := filepath.Join("machine", filepath.FromSlash(rel)), filepath.Join("fleet", filepath.FromSlash(rel))
+	for from, to := range map[string]string{machine: a, fleet: b} {
+		if err := os.MkdirAll(filepath.Join(tmp, filepath.Dir(to)), 0o755); err != nil {
+			return err
+		}
+		if err := copyFile(from, filepath.Join(tmp, to)); err != nil {
+			return err
+		}
+	}
+	cmd := exec.Command("git", "--no-pager", "diff", "--no-index", "--no-prefix", "--color=auto", "--", a, b)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = tmp, os.Stdout, os.Stderr
+	// git diff --no-index exits 1 when the files differ.
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return fmt.Errorf("git diff: %w", err)
+		}
+	}
+	return nil
 }
 
 // --- rig save / sync ---
@@ -577,33 +730,30 @@ func cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if dirty, _ := git(f.Root, "status", "--porcelain"); dirty != "" {
-		return errors.New("the fleet has uncommitted changes; save or discard them first")
-	}
 	if _, err := git(f.Root, "rev-parse", "--verify", "refs/heads/"+branch); err == nil {
 		return fmt.Errorf("branch %s already exists", branch)
 	}
-
 	base := from
 	if base == "" {
 		base = "main"
 	}
-	if _, err := git(f.Root, "switch", "-c", branch, base); err != nil {
+	if f.isLiveCheckout() {
+		return f.initInWorktree(branch, base, from == "")
+	}
+
+	// Not set up by rig yet, so this checkout becomes the new branch: you're
+	// creating the branch for this machine.
+	if dirty, _ := git(f.Root, "status", "--porcelain"); dirty != "" {
+		return errors.New("the fleet has uncommitted changes; save or discard them first")
+	}
+	if _, err := git(f.Root, "switch", "--no-track", "-c", branch, base); err != nil {
 		return err
 	}
 	fmt.Printf("Created %s from %s\n", branch, base)
-
 	if from == "" {
-		if err := writeScaffold(f.Root, branch); err != nil {
+		if err := commitScaffold(f.Root, branch); err != nil {
 			return err
 		}
-		if _, err := git(f.Root, "add", "-A"); err != nil {
-			return err
-		}
-		if _, err := git(f.Root, "commit", "-m", "init "+branch); err != nil {
-			return err
-		}
-		fmt.Printf("Added %s, %s and %s\n", machineFile, packageFile, notesFile)
 	}
 
 	if host, has := values["host"]; has {
@@ -615,21 +765,70 @@ func cmdInit(args []string) error {
 	return nil
 }
 
+// isLiveCheckout reports whether rig has applied this machine's configs from
+// this fleet folder, so that its files are behind live links.
+func (f *Fleet) isLiveCheckout() bool {
+	st, err := f.loadState()
+	return err == nil && st.Fleet != "" && sameDir(st.Fleet, f.Root)
+}
+
+// initInWorktree creates a branch for another machine without touching the
+// live checkout: switching it would swap this machine's configs for the new
+// branch's. The branch gets its own worktree next to the live checkout.
+func (f *Fleet) initInWorktree(branch, base string, scaffold bool) error {
+	path := f.Root + "--" + branch
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%s already exists; remove it or pick another branch name", path)
+	}
+	if _, err := git(f.Root, "worktree", "add", "--no-track", "-b", branch, path, base); err != nil {
+		return err
+	}
+	fmt.Printf("Created %s from %s in a worktree, so this machine's live checkout stays as it is:\n  %s\n", branch, base, path)
+	if scaffold {
+		if err := commitScaffold(path, branch); err != nil {
+			return err
+		}
+	}
+	fmt.Printf(`
+Edit the new machine's files there, and save from inside the worktree with
+rig save "message" (it pushes the new branch). When you're done:
+  git -C %s worktree remove %s
+On the new machine: clone the fleet, git switch %s, rig plan, rig apply.
+`, f.Root, path, branch)
+	return nil
+}
+
+func commitScaffold(root, branch string) error {
+	if err := writeScaffold(root, branch); err != nil {
+		return err
+	}
+	if _, err := git(root, "add", "-A"); err != nil {
+		return err
+	}
+	if _, err := git(root, "commit", "-m", "init "+branch); err != nil {
+		return err
+	}
+	fmt.Printf("Added %s, %s and %s\n", machineFile, packageFile, notesFile)
+	return nil
+}
+
 func writeScaffold(root, branch string) error {
 	files := map[string]string{
 		machineFile: `# Settings for this machine. Anything here overrides rig.toml.
 
-# Login shell for this machine. rig apply runs chsh if it differs.
-# Install the shell through packages.toml.
+# Login shell for this machine (or set it in rig.toml for every machine). List
+# it in packages.toml too: rig installs it before anything else, and rig apply
+# runs chsh if it differs.
 # shell = "zsh"
 
 # [dirs]
 # data = "/mnt/c/0-data"
 
-# How files under home/ are applied. The default is "link".
+# Files that aren't linked. Anything tracked and not listed here is a link.
 # [files]
-# ".bashrc" = "append"                          # managed block inside your own file
-# ".config/Code/User/settings.json" = "print"   # rig shows the snippet; you add it
+# append = [".bashrc"]                          # managed block inside your own file
+# print  = [".config/Code/User/settings.json"]  # rig shows the snippet; you add it
+# seed   = [".config/app/state.json"]           # copied in once, then the app's
 
 # systemd user units to keep enabled and running. rig apply enables and starts
 # them; track the unit file under home/.config/systemd/user/.
@@ -640,8 +839,9 @@ func writeScaffold(root, branch string) error {
 # [local]
 # ".ssh/config.local" = "$RIG_DIR_SECRETS/rig/$RIG_MACHINE/ssh-config.local"
 
-# Apps for rig install <app>. Only needed when the config isn't at .config/<app>,
-# or the app needs setup commands (plugins and so on) after it's installed.
+# Apps for rig install <app> (package and setup; rig apply does the files). Only needed when the config isn't at .config/<app>,
+# or the app needs setup commands (plugins and so on). rig install runs each
+# app's setup once per machine, and again if the commands change.
 # [apps.neovim]
 # files = [".config/nvim"]
 # [apps.herdr]
@@ -667,7 +867,7 @@ func writeScaffold(root, branch string) error {
 
 func symbol(kind string) string {
 	switch kind {
-	case kindLink, kindAppend:
+	case kindLink, kindAppend, kindSeed:
 		return "+"
 	case kindRelink, kindUpdate:
 		return "~"
@@ -681,7 +881,7 @@ func symbol(kind string) string {
 	return " "
 }
 
-func printFiles(actions []Action) {
+func printFiles(actions []Action, diffs bool) {
 	ok := 0
 	var lines []string
 	for _, a := range actions {
@@ -698,6 +898,12 @@ func printFiles(actions []Action) {
 	fmt.Printf("\nFiles: %d in place, %d to change\n", ok, len(lines))
 	for _, l := range lines {
 		fmt.Println(l)
+	}
+	for _, a := range actions {
+		if a.Kind == kindConflict && !diffs {
+			fmt.Println("  rig plan --diff shows how the conflicting files differ.")
+			break
+		}
 	}
 }
 

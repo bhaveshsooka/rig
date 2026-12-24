@@ -27,23 +27,28 @@ const usage = `rig - set up a machine from your fleet repo
 Usage:
   rig new <folder>                      start a new fleet repo
   rig init <branch> [--from <branch>]   create a machine branch in the fleet repo
-  rig plan                              show what install and apply would change
-  rig install [<app>...]                install missing packages, or just these apps (package + configs + setup)
-  rig apply [--force]                   link/append configs, create dirs, write env file, set login shell
+  rig plan [--diff]                     show what install and apply would change
+  rig install [<app>...]                install missing packages and run pending setups, or just these apps
+  rig apply [--force]                   install, then put configs in place, create dirs, write env file,
+                                        set login shell, start services
   rig status                            fleet git state and a drift summary
-  rig add <path>... [--force]           move files into the fleet and link them back
+  rig add <path>... [--force]           move files into the fleet and link them back (seed files: copy)
   rig save <message> [--no-scan]        secret-scan, commit, pull --rebase, push
   rig sync                              pull this branch and merge the fleet's main into it
   rig guide                             how to work in a fleet safely (for you or your agent)
   rig version                           print rig's version
 
 Flags:
-  --force         apply, install <app>: replace conflicting files (backed up first)
+  --force         apply: replace conflicting files (backed up first)
                   add:   replace the fleet's copy with yours
+  --diff          plan: show how conflicting files differ from the fleet's copies
   --ignore-host   run even if the branch is not named for this machine's hostname
 
-The fleet repo is found via $RIG_FLEET, then the current git repo (if it has a
-rig.toml), then ~/.rig. See README.md for the fleet layout.
+Once a day rig checks GitHub for a newer release and says so after the
+command. Set RIG_NO_UPDATE_CHECK=1 to turn that off.
+
+The fleet repo is the git repo you're in (if it has a rig.toml), else
+$RIG_FLEET, else ~/.rig. See README.md for the fleet layout.
 
 On a machine rig has set up, the fleet folder is the live checkout: your
 configs link into it. Never switch its branch; use a git worktree instead.
@@ -55,6 +60,7 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, rest := os.Args[1], os.Args[2:]
+	finish := startUpdateCheck(cmd)
 
 	var err error
 	switch cmd {
@@ -87,6 +93,7 @@ func main() {
 	default:
 		err = fmt.Errorf("unknown command %q (run: rig help)", cmd)
 	}
+	finish()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "rig:", err)
 		os.Exit(1)

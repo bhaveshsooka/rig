@@ -50,8 +50,10 @@ rig sync          # in the live checkout, if you changed main
 Put worktrees next to the live checkout, not inside it. Remove them when done:
 git won't check out a branch anywhere else while a worktree holds it.
 
-In a worktree, `rig plan` warns that the branch isn't this machine's, and
-`rig apply`, `install` and `add` refuse to run. That's expected.
+rig works on the fleet folder you're standing in, so in a worktree it works on
+that branch: `rig save` commits and pushes it (with the secret scan), `rig plan`
+warns that the branch isn't this machine's, and `rig apply`, `install` and `add`
+refuse to run. That's expected.
 
 Moving or renaming the live checkout also breaks the links. Afterwards, run
 `rig apply --force` from its new location.
@@ -65,13 +67,20 @@ Run them from the live checkout unless the job is about another branch.
 patterns in `rig.toml`. Check that nothing unwanted came along (state files,
 caches, logs) before saving.
 
-**Choose how a file is applied** (`[files]` in `machine.toml`):
+**Choose how a file is applied** (`[files]` in `machine.toml`, e.g.
+`append = [".zshrc"]`; anything not listed is linked):
 
 - `link`, the default: only the user edits the file
 - `append`: another program also writes it (shell rc files, files an installer
   edits); rig manages a marked block and leaves the rest alone
 - `print`: another program rewrites it whole, or appending would break it
   (JSON); rig only shows the snippet
+- `seed`: an app's starting state (saved sessions, settings the app rewrites
+  itself). rig copies it into place when it's missing and then leaves it to
+  the app: later changes are not drift. If the app already made its own, it's
+  a conflict until `rig apply --force` seeds over it (backed up). Set the mode
+  before `rig add`, which then copies the file instead of linking it; rerun
+  `rig add --force <path>` to refresh the fleet's copy
 
 **Secrets and employer or client details** never go in the fleet. Keep the real
 file where the user backs things up and list it under `[local]`; rig links it
@@ -80,9 +89,15 @@ into place. Tracked configs include it, e.g. `Include config.local` in
 
 **Add a package:** put it in `packages.toml` under the right manager
 (`pacman`, `aur`, `apt`, `flatpak`, `winget`), then `rig install`. For one app
-with its configs and setup commands: `rig install <app>`. Add an
+(its package and setup commands): `rig install <app>`. Install never touches
+config files; `rig apply` installs first and then puts the configs in place,
+so on a new machine `rig apply` is the one command. Add an
 `[apps.<app>]` entry only if its config isn't at `.config/<app>`, or it needs
-setup commands (plugins and so on). Setup commands must be safe to re-run.
+setup commands (plugins and so on). Plain `rig install` runs each app's setup
+once per machine, and again whenever its commands change, so an app that came
+with the OS still gets its plugins; `rig plan` lists setups still to run. Setup
+commands must be safe to re-run: guard slow or one-time steps, e.g.
+`[ -d ~/.oh-my-zsh ] || <installer>`.
 
 **Run a background service** (systemd user unit): `rig add` the unit file
 (`~/.config/systemd/user/<name>.service`) and any script it runs, then list the
@@ -98,11 +113,16 @@ If it flags something, look at it: move real secrets to a local file. Only
 use `--no-scan` when you've confirmed they're false alarms.
 
 **Check your work:** `rig plan` shows what `install` and `apply` would change.
+`rig plan --diff` adds how conflicting files differ from the fleet's copies.
 `rig status` shows fleet git state and drift. Both are read-only.
 
 **New machine:** `rig init <branch>`, or `rig init <branch> --from <existing>`
 to start as a copy of a similar machine. Branch names follow `[naming]` in
-`rig.toml`; the `{host}` part must be the machine's hostname.
+`rig.toml`; the `{host}` part must be the new machine's hostname. Run on the
+new machine itself (a fresh clone), the checkout switches to the new branch.
+Run in a live checkout (preparing a branch for another machine), rig creates the
+branch in a worktree next to it instead, and says where; edit and `rig save`
+there, then remove the worktree.
 
 ## Ask the user first
 

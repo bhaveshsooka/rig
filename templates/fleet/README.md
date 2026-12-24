@@ -11,8 +11,7 @@ its own `home/`, `packages.toml`, `machine.toml` and `MACHINE.md`.
 git clone <this repo> ~/.rig && cd ~/.rig
 git switch <machine-branch>      # or: rig init <branch> [--from <branch>]
 rig plan
-rig install
-rig apply
+rig apply        # installs packages first, then puts configs in place
 ```
 
 ## Keep each machine on its own branch

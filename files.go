@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -59,11 +60,24 @@ func (f *Fleet) fleetFiles() ([]string, error) {
 	return rels, err
 }
 
+// mode says how a file under home/ is applied: the mode whose list names it,
+// or a folder holding it (the most specific entry wins), else "link".
 func (f *Fleet) mode(rel string) string {
-	if m := f.Config.Files[rel]; m != "" {
-		return m
+	mode, best := "link", -1
+	for _, m := range f.Config.Files.lists() {
+		for _, p := range m.paths {
+			p = cleanRel(p)
+			if (rel == p || strings.HasPrefix(rel, p+"/")) && len(p) > best {
+				mode, best = m.mode, len(p)
+			}
+		}
 	}
-	return "link"
+	return mode
+}
+
+// cleanRel normalises a home-relative path from the config.
+func cleanRel(p string) string {
+	return strings.TrimSuffix(path.Clean(filepath.ToSlash(p)), "/")
 }
 
 func (f *Fleet) src(rel string) string {

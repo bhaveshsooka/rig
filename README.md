@@ -60,7 +60,8 @@ main                    shared by every machine
 machine (`rig sync`) can't conflict. A branch name must include the machine's
 hostname, which stops rig applying one machine's setup to another.
 
-Each file is applied in one of four modes:
+Each file is applied in one of four modes. Files are linked unless `[files]`
+in `machine.toml` lists them under another mode:
 
 | Mode | What rig does | Use it for |
 |---|---|---|
@@ -98,8 +99,9 @@ secrets = "~/secrets"
 shell = "zsh"                         # rig apply makes this the login shell
 services = ["backup.timer"]           # systemd user units rig apply enables and starts
 
-[files]                               # files that aren't the default, link
-".zshrc" = "append"
+[files]                               # files that aren't linked; a folder means everything in it
+append = [".zshrc"]
+seed = [".config/herdr/session.json"]
 
 [local]                               # untracked files rig links into place
 ".ssh/config.local" = "$RIG_DIR_SECRETS/ssh-config.local"

@@ -35,6 +35,12 @@ func cmdPlan(args []string) error {
 	}
 
 	fmt.Printf("Machine %s  (fleet: %s)\n", f.Branch, f.Root)
+	if problems := f.configProblems(); len(problems) > 0 {
+		fmt.Printf("\nConfig problems (apply and install won't run until they're fixed)\n")
+		for _, p := range problems {
+			fmt.Println("  !", p)
+		}
+	}
 	printFiles(actions, flags["diff"] == "true")
 	if flags["diff"] == "true" {
 		if err := f.printDiffs(actions); err != nil {
@@ -86,6 +92,9 @@ func cmdApply(args []string) error {
 		return err
 	}
 	if err := f.checkMachine(flags["ignore-host"] == "true"); err != nil {
+		return err
+	}
+	if err := f.checkConfig(); err != nil {
 		return err
 	}
 	force := flags["force"] == "true"
@@ -223,6 +232,9 @@ func cmdInstall(args []string) error {
 		return err
 	}
 	if err := f.checkMachine(flags["ignore-host"] == "true"); err != nil {
+		return err
+	}
+	if err := f.checkConfig(); err != nil {
 		return err
 	}
 	pkgs, err := f.packageStatus()
@@ -382,6 +394,9 @@ func cmdStatus(args []string) error {
 			}
 		}
 	}
+	if n := len(f.configProblems()); n > 0 {
+		fmt.Printf("  %d config problem(s); run rig plan\n", n)
+	}
 	if f.Branch != "main" {
 		if n, err := git(f.Root, "rev-list", "--count", "HEAD.."+mainRef(f.Root)); err == nil && n != "0" {
 			fmt.Printf("  %s commit(s) on main not merged in; run rig sync\n", n)
@@ -512,7 +527,7 @@ func (f *Fleet) addFile(rel string, force bool) error {
 		return fmt.Errorf("listed under [local], so it must not be committed; keep it at %s", f.expand(src))
 	}
 	if m := f.mode(rel); m != "link" && m != "seed" {
-		return fmt.Errorf("set to %q in %s; edit the fleet's copy directly", m, machineFile)
+		return fmt.Errorf("listed under %s in %s; edit the fleet's copy directly", m, machineFile)
 	}
 	src, dst := f.src(rel), f.dst(rel)
 	if _, err := os.Stat(src); err == nil && !force {
@@ -785,11 +800,11 @@ func writeScaffold(root, branch string) error {
 # [dirs]
 # data = "/mnt/c/0-data"
 
-# How files under home/ are applied. The default is "link".
+# Files that aren't linked. Anything tracked and not listed here is a link.
 # [files]
-# ".bashrc" = "append"                          # managed block inside your own file
-# ".config/Code/User/settings.json" = "print"   # rig shows the snippet; you add it
-# ".config/app/state.json" = "seed"             # copied in once, then the app's
+# append = [".bashrc"]                          # managed block inside your own file
+# print  = [".config/Code/User/settings.json"]  # rig shows the snippet; you add it
+# seed   = [".config/app/state.json"]           # copied in once, then the app's
 
 # systemd user units to keep enabled and running. rig apply enables and starts
 # them; track the unit file under home/.config/systemd/user/.

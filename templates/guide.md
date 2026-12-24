@@ -67,7 +67,8 @@ Run them from the live checkout unless the job is about another branch.
 patterns in `rig.toml`. Check that nothing unwanted came along (state files,
 caches, logs) before saving.
 
-**Choose how a file is applied** (`[files]` in `machine.toml`):
+**Choose how a file is applied** (`[files]` in `machine.toml`, e.g.
+`append = [".zshrc"]`; anything not listed is linked):
 
 - `link`, the default: only the user edits the file
 - `append`: another program also writes it (shell rc files, files an installer

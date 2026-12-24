@@ -664,3 +664,93 @@ func TestFindFleetRoot(t *testing.T) {
 		t.Errorf("outside any fleet: got %q %v, want RIG_FLEET %s", got, err, live)
 	}
 }
+
+func TestSeedFiles(t *testing.T) {
+	f := testFleet(t, map[string]string{
+		".config/app/state.json":  "seed\n",
+		".config/app/preset.json": "fleet preset\n",
+		".config/old/state.json":  "was linked\n",
+	})
+	for _, rel := range []string{".config/app/state.json", ".config/app/preset.json", ".config/old/state.json"} {
+		f.Config.Files[rel] = "seed"
+	}
+	// The app made its own preset on install; old/state.json was a link before.
+	write(t, f.dst(".config/app/preset.json"), "app's own preset\n")
+	if err := place(f.src(".config/old/state.json"), f.dst(".config/old/state.json")); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := f.loadState()
+	st.Links = []string{".config/old/state.json"}
+	if err := f.saveState(st); err != nil {
+		t.Fatal(err)
+	}
+
+	p := plan(t, f)
+	if p[".config/app/state.json"].Kind != kindSeed {
+		t.Errorf("missing seed file: got %+v", p[".config/app/state.json"])
+	}
+	if p[".config/app/preset.json"].Kind != kindConflict {
+		t.Errorf("a file the app made itself should be a conflict: got %+v", p[".config/app/preset.json"])
+	}
+	if a := p[".config/old/state.json"]; a.Kind != kindSeed {
+		t.Errorf("rig's old link should become a copy: got %+v", a)
+	}
+	actions, _ := f.planFiles()
+	for _, a := range actions {
+		if a.Kind == kindRemove {
+			t.Errorf("seed files must not be removed as stale links: %+v", a)
+		}
+	}
+
+	// Without --force: seeded, the old link becomes a copy, the app's preset stays.
+	if _, _, _, err := f.applyFiles(actions, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".config/app/state.json", ".config/old/state.json"} {
+		if f.isSymlink(f.dst(rel)) {
+			t.Errorf("%s should be a copy, not a link", rel)
+		}
+		if same, _ := sameContent(f.src(rel), f.dst(rel)); !same {
+			t.Errorf("%s should match the fleet's copy", rel)
+		}
+	}
+	if got, _ := os.ReadFile(f.dst(".config/app/preset.json")); string(got) != "app's own preset\n" {
+		t.Errorf("apply without --force changed the app's preset: %q", got)
+	}
+
+	// The app changes its seeded state: that's not a conflict, and the fleet is untouched.
+	write(t, f.dst(".config/app/state.json"), "the app moved on\n")
+	if a := plan(t, f)[".config/app/state.json"]; a.Kind != kindOK {
+		t.Errorf("a seeded file the app changed should be ok: got %+v", a)
+	}
+	if got, _ := os.ReadFile(f.src(".config/app/state.json")); string(got) != "seed\n" {
+		t.Errorf("the fleet's copy changed: %q", got)
+	}
+
+	// --force seeds over the app's preset, backing it up.
+	actions, _ = f.planFiles()
+	_, _, b, err := f.applyFiles(actions, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(f.dst(".config/app/preset.json")); string(got) != "fleet preset\n" || f.isSymlink(f.dst(".config/app/preset.json")) {
+		t.Errorf("--force should copy the fleet's preset in: %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b.dir, ".config/app/preset.json")); string(got) != "app's own preset\n" {
+		t.Errorf("the app's preset should be backed up: %q", got)
+	}
+	if got, _ := os.ReadFile(f.dst(".config/app/state.json")); string(got) != "the app moved on\n" {
+		t.Errorf("--force must not reseed a file the app owns: %q", got)
+	}
+
+	// rig add copies a seed file into the fleet and leaves the app's file alone.
+	if err := f.addFile(".config/app/state.json", true); err != nil {
+		t.Fatal(err)
+	}
+	if f.isSymlink(f.dst(".config/app/state.json")) {
+		t.Error("rig add must not link a seed file")
+	}
+	if got, _ := os.ReadFile(f.src(".config/app/state.json")); string(got) != "the app moved on\n" {
+		t.Errorf("rig add --force should refresh the fleet's copy: %q", got)
+	}
+}

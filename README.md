@@ -23,6 +23,11 @@ go install github.com/bhaveshsooka/rig@latest
 
 rig also needs git.
 
+Once a day, rig asks GitHub whether there's a newer release and, if there is,
+says so after the command, with how to upgrade. It only does this in a
+terminal, the request carries nothing but rig's version, and it never slows
+rig down or fails it. Set `RIG_NO_UPDATE_CHECK=1` to turn it off.
+
 ## Quick start
 
 Start a fleet, then capture the machine you're on:

@@ -44,6 +44,9 @@ Flags:
   --diff          plan: show how conflicting files differ from the fleet's copies
   --ignore-host   run even if the branch is not named for this machine's hostname
 
+Once a day rig checks GitHub for a newer release and says so after the
+command. Set RIG_NO_UPDATE_CHECK=1 to turn that off.
+
 The fleet repo is the git repo you're in (if it has a rig.toml), else
 $RIG_FLEET, else ~/.rig. See README.md for the fleet layout.
 
@@ -57,6 +60,7 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, rest := os.Args[1], os.Args[2:]
+	finish := startUpdateCheck(cmd)
 
 	var err error
 	switch cmd {
@@ -89,6 +93,7 @@ func main() {
 	default:
 		err = fmt.Errorf("unknown command %q (run: rig help)", cmd)
 	}
+	finish()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "rig:", err)
 		os.Exit(1)

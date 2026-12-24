@@ -20,6 +20,7 @@ type serviceCheck struct {
 	unit    string
 	enabled bool
 	active  bool
+	found   bool // a unit file exists: in the fleet, or one systemd knows (from a package)
 }
 
 func (s serviceCheck) state() string {
@@ -57,6 +58,7 @@ func (f *Fleet) checkServices() (todo []serviceCheck, note string) {
 	for _, unit := range f.Config.Services {
 		s := serviceCheck{unit: unit}
 		enabled, _ := systemctl("is-enabled", unit) // exits non-zero unless enabled
+		s.found = !unitNotFound(enabled) || f.unitInFleet(unit)
 		switch enabled {
 		case "enabled", "enabled-runtime", "static", "indirect", "alias":
 			s.enabled = true // static units have nothing to enable; they only need starting
@@ -70,9 +72,31 @@ func (f *Fleet) checkServices() (todo []serviceCheck, note string) {
 	return todo, ""
 }
 
+// unitNotFound reads systemctl is-enabled output: "not-found" on current
+// systemd, an error naming a missing file on older versions.
+func unitNotFound(out string) bool {
+	return out == "not-found" || strings.Contains(out, "No such file or directory")
+}
+
+// unitInFleet reports whether the fleet tracks the unit's file, or for an
+// instance like name@arg.service, its template name@.service.
+func (f *Fleet) unitInFleet(unit string) bool {
+	if f.inFleet(".config/systemd/user/" + unit) {
+		return true
+	}
+	if at := strings.Index(unit, "@"); at > 0 {
+		if dot := strings.LastIndex(unit, "."); dot > at {
+			return f.inFleet(".config/systemd/user/" + unit[:at+1] + unit[dot:])
+		}
+	}
+	return false
+}
+
 // startServices enables and starts units, after reloading systemd so it sees
-// unit files rig has just linked.
-func startServices(todo []serviceCheck) (changed, skipped int) {
+// unit files rig has just linked or a package has just installed. A unit
+// that still has no file anywhere is reported plainly instead of handed to
+// systemctl.
+func (f *Fleet) startServices(todo []serviceCheck) (changed, skipped int) {
 	if len(todo) == 0 {
 		return 0, 0
 	}
@@ -81,6 +105,13 @@ func startServices(todo []serviceCheck) (changed, skipped int) {
 		return 0, len(todo)
 	}
 	for _, s := range todo {
+		if !s.found {
+			if enabled, _ := systemctl("is-enabled", s.unit); unitNotFound(enabled) {
+				fmt.Printf("  ! service   %s: no unit file, in the fleet or from any package\n", s.unit)
+				skipped++
+				continue
+			}
+		}
 		if out, err := systemctl("enable", "--now", s.unit); err != nil {
 			fmt.Printf("  ! service   %s: %s\n", s.unit, lastLine(out, err))
 			skipped++
@@ -109,6 +140,10 @@ func printServices(todo []serviceCheck, note string) {
 		fmt.Println("  ", note)
 	}
 	for _, s := range todo {
+		if !s.found {
+			fmt.Printf("  ? enable    %s  (no unit file found yet; fine if a package rig is about to install provides it)\n", s.unit)
+			continue
+		}
 		fmt.Printf("  + enable    %s  (%s)\n", s.unit, s.state())
 	}
 }

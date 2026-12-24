@@ -494,23 +494,38 @@ func TestServices(t *testing.T) {
 		return "", fmt.Errorf("unexpected call %v", args)
 	}
 
-	f := &Fleet{Config: Config{Services: []string{"ok.service", "stopped.service", "off.timer", "static.service", "missing.service", "broken.service"}}}
+	f := testFleet(t, map[string]string{
+		".config/systemd/user/off.timer":     "[Timer]\n",
+		".config/systemd/user/sync@.service": "[Service]\n",
+	})
+	states["sync@docs.service"] = [2]string{"not-found", "inactive"} // tracked template, not linked yet
+	f.Config.Services = []string{"ok.service", "stopped.service", "off.timer", "static.service", "missing.service", "broken.service", "sync@docs.service"}
 	todo, note := f.checkServices()
 	var units []string
 	for _, s := range todo {
 		units = append(units, s.unit)
 	}
-	if note != "" || strings.Join(units, " ") != "stopped.service off.timer missing.service broken.service" {
+	if note != "" || strings.Join(units, " ") != "stopped.service off.timer missing.service broken.service sync@docs.service" {
 		t.Fatalf("todo = %v, note %q", units, note)
+	}
+	for _, s := range todo {
+		if s.found != (s.unit != "missing.service") {
+			t.Errorf("%s: found = %v", s.unit, s.found)
+		}
 	}
 
 	calls = nil
-	changed, skipped := startServices(todo)
-	if changed != 3 || skipped != 1 {
-		t.Errorf("changed %d, skipped %d; want 3 and 1", changed, skipped)
+	changed, skipped := f.startServices(todo)
+	if changed != 3 || skipped != 2 { // missing.service: no unit file; broken.service: enable fails
+		t.Errorf("changed %d, skipped %d; want 3 and 2", changed, skipped)
 	}
 	if calls[0] != "daemon-reload" || calls[1] != "enable --now stopped.service" {
 		t.Errorf("calls = %v", calls)
+	}
+	for _, c := range calls {
+		if c == "enable --now missing.service" {
+			t.Error("a unit with no file anywhere must not be handed to systemctl enable")
+		}
 	}
 
 	systemctl = func(args ...string) (string, error) { return "", fmt.Errorf("systemctl not found") }

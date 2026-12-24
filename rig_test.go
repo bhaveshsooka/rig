@@ -801,3 +801,33 @@ func TestOldFilesFormat(t *testing.T) {
 		t.Fatalf("new form: %v %+v", err, c.Files)
 	}
 }
+
+func TestInstallLeavesConfigToApply(t *testing.T) {
+	f := testFleet(t, map[string]string{".config/tool/conf": "tracked\n"})
+	log := filepath.Join(t.TempDir(), "ran")
+	f.Config.Apps = map[string]App{
+		"tool":   {Setup: []string{"echo tool >> " + log}},
+		"broken": {Setup: []string{"false"}},
+		"after":  {Setup: []string{"echo after >> " + log}},
+	}
+
+	// rig install <app>: the setup runs, the tracked config stays put.
+	if err := f.installApp("tool", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(f.dst(".config/tool/conf")); err == nil {
+		t.Error("rig install <app> must not put config files in place")
+	}
+	if err := f.installApp("nothing", nil); err == nil {
+		t.Error("an app with no package and no setup should be an error")
+	}
+
+	// One failing setup doesn't stop the others, and the failure is returned.
+	err := f.installAll(nil)
+	if err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("installAll should report the broken setup, got %v", err)
+	}
+	if data, _ := os.ReadFile(log); !strings.Contains(string(data), "after") {
+		t.Errorf("setups after a failure should still run, log: %q", data)
+	}
+}

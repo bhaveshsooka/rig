@@ -50,7 +50,7 @@ func (f *Fleet) checkShell() (shellCheck, error) {
 // password the way it always does. rig never edits /etc/passwd itself.
 func (s shellCheck) changeShell() error {
 	if s.path == "" {
-		return fmt.Errorf("%s is not installed; add it to %s and run rig install first", s.want, packageFile)
+		return fmt.Errorf("%s is not installed; add it to %s", s.want, packageFile)
 	}
 	fmt.Println("$ chsh -s", s.path)
 	cmd := exec.Command("chsh", "-s", s.path)

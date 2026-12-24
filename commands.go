@@ -63,7 +63,7 @@ func cmdPlan(args []string) error {
 	if sh.needsChange() {
 		fmt.Printf("\nShell\n  ~ login shell %s -> %s", sh.current, sh.want)
 		if sh.path == "" {
-			fmt.Printf("  (not installed yet; rig install first)")
+			fmt.Printf("  (not installed yet; rig apply installs it first)")
 		}
 		fmt.Println()
 	}
@@ -98,6 +98,20 @@ func cmdApply(args []string) error {
 		return err
 	}
 	force := flags["force"] == "true"
+
+	// Packages and their setups first: setups such as oh-my-zsh write the
+	// starting files (.zshrc) that tracked config then goes into or over. A
+	// failed install doesn't stop the rest: the configs still go in place.
+	pkgs, err := f.packageStatus()
+	if err != nil {
+		return err
+	}
+	installErr := f.installAll(pkgs)
+	if installErr != nil {
+		fmt.Println("  ! install:", strings.ReplaceAll(installErr.Error(), "\n", "\n  ! install: "))
+	}
+	fmt.Println()
+
 	actions, err := f.planFiles()
 	if err != nil {
 		return err
@@ -168,6 +182,9 @@ func cmdApply(args []string) error {
 	}
 	c, s := startServices(todo)
 	changed, skipped = changed+c, skipped+s
+	if installErr != nil {
+		skipped++
+	}
 	printSummary(changed, skipped, b, force)
 	return nil
 }
@@ -223,7 +240,7 @@ func printSummary(changed, skipped int, b *backup, force bool) {
 // --- rig install ---
 
 func cmdInstall(args []string) error {
-	apps, flags, err := parseArgs(args, []string{"force", "ignore-host"}, nil)
+	apps, flags, err := parseArgs(args, []string{"ignore-host"}, nil)
 	if err != nil {
 		return err
 	}
@@ -245,7 +262,7 @@ func cmdInstall(args []string) error {
 		return f.installAll(pkgs)
 	}
 	for _, name := range apps {
-		if err := f.installApp(name, pkgs, flags["force"] == "true"); err != nil {
+		if err := f.installApp(name, pkgs); err != nil {
 			return err
 		}
 	}
@@ -254,11 +271,13 @@ func cmdInstall(args []string) error {
 
 // installAll installs every missing package, then runs the setup commands of
 // the apps it just installed and of any app whose setup hasn't run on this
-// machine yet, or has changed since (see pendingSetups).
+// machine yet, or has changed since (see pendingSetups). A failure doesn't
+// stop the rest; all of them are returned together.
 func (f *Fleet) installAll(pkgs []pkgStatus) error {
 	if len(pkgs) == 0 {
 		fmt.Println("No packages listed in", packageFile)
 	}
+	var failed []error
 	var installed []string
 	for _, s := range pkgs {
 		switch {
@@ -269,7 +288,8 @@ func (f *Fleet) installAll(pkgs []pkgStatus) error {
 		default:
 			fmt.Printf("%s: installing %d missing\n", s.manager.name, len(s.missing))
 			if err := s.installMissing(); err != nil {
-				return err
+				failed = append(failed, fmt.Errorf("%s: %w", s.manager.name, err))
+				continue
 			}
 			installed = append(installed, s.missing...)
 		}
@@ -305,15 +325,16 @@ func (f *Fleet) installAll(pkgs []pkgStatus) error {
 	for _, name := range names {
 		fmt.Printf("== %s setup\n", name)
 		if err := f.runSetup(name); err != nil {
-			return err
+			failed = append(failed, err)
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
-// installApp sets up one app: its package if missing, its config files, then
-// its setup commands. Nothing else in the fleet is touched.
-func (f *Fleet) installApp(name string, pkgs []pkgStatus, force bool) error {
+// installApp installs one app: its package if missing, then its setup
+// commands (plugins and the like, with their own default config). Tracked
+// config files are rig apply's job; installApp never touches them.
+func (f *Fleet) installApp(name string, pkgs []pkgStatus) error {
 	fmt.Printf("== %s\n", name)
 	var pkg *pkgStatus
 	for i := range pkgs {
@@ -321,26 +342,12 @@ func (f *Fleet) installApp(name string, pkgs []pkgStatus, force bool) error {
 			pkg = &pkgs[i]
 		}
 	}
-
-	all, err := f.planFiles()
-	if err != nil {
-		return err
-	}
-	paths := f.appPaths(name)
-	var actions []Action
-	for _, a := range all {
-		if belongsTo(a.Rel, paths) {
-			actions = append(actions, a)
-		}
-	}
-	if pkg == nil && len(actions) == 0 {
-		return fmt.Errorf("%s is not in %s and has no files under home/%s; add it to [apps] in %s if its files live elsewhere",
-			name, packageFile, strings.Join(paths, ", home/"), machineFile)
-	}
-
 	switch {
+	case pkg == nil && len(f.Config.Apps[name].Setup) == 0:
+		return fmt.Errorf("%s is not in %s and has no setup under [apps.%s] in %s; nothing to install",
+			name, packageFile, name, machineFile)
 	case pkg == nil:
-		fmt.Println("  no package listed; configs only")
+		fmt.Println("  no package listed; setup only")
 	case pkg.bin == "":
 		return fmt.Errorf("%s is listed under %s, which isn't on this machine", name, pkg.manager.name)
 	case contains(pkg.missing, name):
@@ -352,15 +359,20 @@ func (f *Fleet) installApp(name string, pkgs []pkgStatus, force bool) error {
 	default:
 		fmt.Println("  package already installed")
 	}
-
-	changed, skipped, b, err := f.applyFiles(actions, force)
-	if err != nil {
-		return err
-	}
 	if err := f.runSetup(name); err != nil {
 		return err
 	}
-	printSummary(changed, skipped, b, force)
+
+	actions, err := f.planFiles()
+	if err != nil {
+		return err
+	}
+	for _, a := range actions {
+		if a.Kind != kindOK && belongsTo(a.Rel, f.appPaths(name)) {
+			fmt.Println("  its config isn't all in place yet; rig apply puts it there")
+			break
+		}
+	}
 	return nil
 }
 
@@ -770,7 +782,7 @@ func (f *Fleet) initInWorktree(branch, base string, scaffold bool) error {
 Edit the new machine's files there, and save from inside the worktree with
 rig save "message" (it pushes the new branch). When you're done:
   git -C %s worktree remove %s
-On the new machine: clone the fleet, git switch %s, rig plan, rig install, rig apply.
+On the new machine: clone the fleet, git switch %s, rig plan, rig apply.
 `, f.Root, path, branch)
 	return nil
 }
@@ -815,7 +827,7 @@ func writeScaffold(root, branch string) error {
 # [local]
 # ".ssh/config.local" = "$RIG_DIR_SECRETS/rig/$RIG_MACHINE/ssh-config.local"
 
-# Apps for rig install <app>. Only needed when the config isn't at .config/<app>,
+# Apps for rig install <app> (package and setup; rig apply does the files). Only needed when the config isn't at .config/<app>,
 # or the app needs setup commands (plugins and so on). rig install runs each
 # app's setup once per machine, and again if the commands change.
 # [apps.neovim]

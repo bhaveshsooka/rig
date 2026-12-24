@@ -52,8 +52,7 @@ type Config struct {
 	// "backup.timer". rig apply enables and starts any that aren't.
 	Services []string `toml:"services"`
 
-	// Apps ties a package to its config files and setup commands, so
-	// rig install <app> can do just that app. See App.
+	// Apps ties a package to its setup commands and config files. See App.
 	Apps map[string]App `toml:"apps"`
 }
 
@@ -78,12 +77,13 @@ func (m FileModes) lists() []modeList {
 	return []modeList{{"append", m.Append}, {"print", m.Print}, {"seed", m.Seed}}
 }
 
-// App describes one app for rig install <app>. Both fields are optional.
+// App describes one app. Both fields are optional.
 type App struct {
 	// Files are the app's paths under home/. The default is .config/<app>.
 	Files []string `toml:"files"`
-	// Setup commands, e.g. installing its plugins. rig install runs them once
-	// per machine, and again when they change. They should be safe to rerun.
+	// Setup commands, e.g. installing its plugins. rig install (and so rig
+	// apply) runs them once per machine, and again when they change. They
+	// should be safe to rerun.
 	Setup []string `toml:"setup"`
 }
 

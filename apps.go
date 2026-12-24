@@ -13,9 +13,10 @@ import (
 	"strings"
 )
 
-// An app is a package plus its config files, so rig install <app> can set up
-// just that one thing. The app's name is its package name; [apps] in
-// machine.toml only needs an entry when the defaults don't fit.
+// An app is a package plus its setup commands and config files. rig install
+// <app> installs the package and runs the setup; rig apply puts the files in
+// place. The app's name is its package name; [apps] in machine.toml only needs
+// an entry when the defaults don't fit.
 
 // appPaths returns the app's paths under home/: from [apps], or .config/<app>.
 func (f *Fleet) appPaths(name string) []string {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -160,11 +161,15 @@ func cmdApply(args []string) error {
 // applyFiles carries out planned file actions, printing each change.
 func (f *Fleet) applyFiles(actions []Action, force bool) (changed, skipped int, b *backup, err error) {
 	b = f.newBackup()
+	var seeded []string
 	for _, a := range actions {
 		// Decide before applying: applying changes what canForce sees.
 		skip := a.Kind == kindConflict && !(force && f.canForce(a))
 		if err := f.applyAction(a, force, b); err != nil {
 			return changed, skipped, b, fmt.Errorf("%s: %w", a.Rel, err)
+		}
+		if f.mode(a.Rel) == "seed" && !skip {
+			seeded = append(seeded, a.Rel)
 		}
 		switch {
 		case a.Kind == kindOK:
@@ -183,7 +188,10 @@ func (f *Fleet) applyFiles(actions []Action, force bool) (changed, skipped int, 
 			changed++
 		}
 	}
-	return changed, skipped, b, f.recordLinks()
+	if err := f.recordLinks(); err != nil {
+		return changed, skipped, b, err
+	}
+	return changed, skipped, b, f.markSeeded(seeded)
 }
 
 func printSummary(changed, skipped int, b *backup, force bool) {
@@ -193,7 +201,8 @@ func printSummary(changed, skipped int, b *backup, force bool) {
 	}
 	fmt.Println()
 	if skipped > 0 && !force {
-		fmt.Println("For a conflict: rig add --force <path> keeps your file, rig apply --force takes the fleet's.")
+		fmt.Println("For a conflict: rig diff <path> shows the difference, rig add --force <path> keeps your file,")
+		fmt.Println("rig apply --force takes the fleet's.")
 	}
 }
 
@@ -425,13 +434,22 @@ func cmdAdd(args []string) error {
 		}
 		rels = append(rels, found...)
 	}
+	var seeded []string
 	for _, rel := range rels {
 		if err := f.addFile(rel, flags["force"] == "true"); err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
-		fmt.Println("  + added   ", rel)
+		if f.mode(rel) == "seed" {
+			seeded = append(seeded, rel)
+			fmt.Println("  + added   ", rel, "(seed: copied, your file stays as it is)")
+		} else {
+			fmt.Println("  + added   ", rel)
+		}
 	}
 	if err := f.recordLinks(); err != nil {
+		return err
+	}
+	if err := f.markSeeded(seeded); err != nil {
 		return err
 	}
 	fmt.Println("Now commit them with: rig save \"message\"")
@@ -483,11 +501,12 @@ func (f *Fleet) filesToAdd(path string) ([]string, error) {
 }
 
 // addFile copies a file into the fleet's home/ and puts a link in its place.
+// A seed-mode file is only copied: the app keeps its own.
 func (f *Fleet) addFile(rel string, force bool) error {
 	if src, isLocal := f.Config.Local[rel]; isLocal {
 		return fmt.Errorf("listed under [local], so it must not be committed; keep it at %s", f.expand(src))
 	}
-	if m := f.mode(rel); m != "link" {
+	if m := f.mode(rel); m != "link" && m != "seed" {
 		return fmt.Errorf("set to %q in %s; edit the fleet's copy directly", m, machineFile)
 	}
 	src, dst := f.src(rel), f.dst(rel)
@@ -500,10 +519,133 @@ func (f *Fleet) addFile(rel string, force bool) error {
 	if err := copyFile(dst, src); err != nil {
 		return err
 	}
-	if useCopies {
+	if useCopies || f.mode(rel) == "seed" {
 		return nil // the file stays where it is; the fleet now has a copy
 	}
 	return replace(src, dst)
+}
+
+// --- rig diff ---
+
+// cmdDiff shows, git-style, how files on this machine differ from the fleet's
+// copies: every conflict, or just the paths given (for a seed file, how the
+// app's copy has moved on from the seed).
+func cmdDiff(args []string) error {
+	paths, _, err := parseArgs(args, nil, nil)
+	if err != nil {
+		return err
+	}
+	f, err := loadFleet()
+	if err != nil {
+		return err
+	}
+	var rels []string
+	if len(paths) == 0 {
+		actions, err := f.planFiles()
+		if err != nil {
+			return err
+		}
+		for _, a := range actions {
+			if a.Kind == kindConflict {
+				rels = append(rels, a.Rel)
+			}
+		}
+	}
+	for _, p := range paths {
+		rel, err := f.homeRel(p)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(f.src(rel)); err != nil {
+			return fmt.Errorf("%s is not in the fleet", p)
+		}
+		rels = append(rels, rel)
+	}
+
+	shown := 0
+	for _, rel := range rels {
+		dst := f.dst(rel)
+		info, err := os.Lstat(dst)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			fmt.Printf("== %s: not on this machine yet\n", rel)
+			continue
+		case err != nil:
+			return err
+		case info.Mode()&fs.ModeSymlink != 0:
+			if f.pointsTo(dst, f.src(rel)) {
+				continue // the fleet's own file
+			}
+			target, _ := os.Readlink(dst)
+			fmt.Printf("== %s: is a link to %s\n", rel, target)
+			continue
+		case info.IsDir():
+			fmt.Printf("== %s: is a directory\n", rel)
+			continue
+		}
+		if same, err := sameContent(f.src(rel), dst); err != nil {
+			return err
+		} else if same {
+			continue
+		}
+		fmt.Printf("== %s  (- this machine, + the fleet)\n", rel)
+		if err := gitDiff(rel, dst, f.src(rel)); err != nil {
+			return err
+		}
+		shown++
+	}
+	if shown == 0 && len(paths) == 0 {
+		fmt.Println("No conflicts: every file matches the fleet, or is a seed file the app now owns.")
+	} else if shown == 0 {
+		fmt.Println("No differences.")
+	}
+	return nil
+}
+
+// gitDiff prints a git-style diff of two files, labelled machine/<rel> and
+// fleet/<rel> rather than their full paths: git runs on copies in a temp dir.
+func gitDiff(rel, machine, fleet string) error {
+	tmp, err := os.MkdirTemp("", "rig-diff-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	a, b := filepath.Join("machine", filepath.FromSlash(rel)), filepath.Join("fleet", filepath.FromSlash(rel))
+	for from, to := range map[string]string{machine: a, fleet: b} {
+		if err := os.MkdirAll(filepath.Join(tmp, filepath.Dir(to)), 0o755); err != nil {
+			return err
+		}
+		if err := copyFile(from, filepath.Join(tmp, to)); err != nil {
+			return err
+		}
+	}
+	cmd := exec.Command("git", "--no-pager", "diff", "--no-index", "--no-prefix", "--color=auto", "--", a, b)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = tmp, os.Stdout, os.Stderr
+	// git diff --no-index exits 1 when the files differ.
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return fmt.Errorf("git diff: %w", err)
+		}
+	}
+	return nil
+}
+
+// homeRel turns a path under the home folder (absolute, relative or ~/...)
+// into the home-relative form the fleet uses.
+func (f *Fleet) homeRel(p string) (string, error) {
+	if strings.HasPrefix(p, "~/") {
+		p = filepath.Join(f.Home, p[2:])
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(f.Home, abs)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("%s is not inside your home folder", p)
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 // --- rig save / sync ---
@@ -710,6 +852,7 @@ func writeScaffold(root, branch string) error {
 # [files]
 # ".bashrc" = "append"                          # managed block inside your own file
 # ".config/Code/User/settings.json" = "print"   # rig shows the snippet; you add it
+# ".config/app/state.json" = "seed"             # copied in once, then the app's
 
 # systemd user units to keep enabled and running. rig apply enables and starts
 # them; track the unit file under home/.config/systemd/user/.
@@ -748,7 +891,7 @@ func writeScaffold(root, branch string) error {
 
 func symbol(kind string) string {
 	switch kind {
-	case kindLink, kindAppend:
+	case kindLink, kindAppend, kindSeed:
 		return "+"
 	case kindRelink, kindUpdate:
 		return "~"
@@ -779,6 +922,12 @@ func printFiles(actions []Action) {
 	fmt.Printf("\nFiles: %d in place, %d to change\n", ok, len(lines))
 	for _, l := range lines {
 		fmt.Println(l)
+	}
+	for _, a := range actions {
+		if a.Kind == kindConflict {
+			fmt.Println("  rig diff shows how the conflicting files differ.")
+			break
+		}
 	}
 }
 

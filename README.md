@@ -60,17 +60,18 @@ main                    shared by every machine
 machine (`rig sync`) can't conflict. A branch name must include the machine's
 hostname, which stops rig applying one machine's setup to another.
 
-Each file is applied in one of three modes:
+Each file is applied in one of four modes:
 
 | Mode | What rig does | Use it for |
 |---|---|---|
 | `link` (default) | Symlinks the file to the fleet's copy, so your edits land in the repo | Files only you edit |
 | `append` | Manages a marked block in your file and leaves the rest alone | Files other programs also write, like shell rc files |
 | `print` | Shows the snippet for you to add yourself | Files where appending isn't safe, like JSON |
+| `seed` | Copies the file into place once, then leaves it to the app | An app's starting state, like saved sessions or settings the app rewrites itself |
 
 If your file differs from the fleet's, `rig plan` flags it and `rig apply`
-leaves it alone. Keep yours with `rig add --force <path>`, or take the fleet's
-with `rig apply --force`. Anything rig replaces is backed up to
+leaves it alone. `rig diff` shows how they differ. Keep yours with
+`rig add --force <path>`, or take the fleet's with `rig apply --force`. Anything rig replaces is backed up to
 `~/.local/state/rig/backups/` first. On Windows, rig copies files instead of
 linking them, because symlinks need admin rights there.
 
@@ -138,7 +139,8 @@ rig plan                              show what install and apply would change
 rig install [<app>...]                install missing packages, or one app with its files and setup
 rig apply [--force]                   put config files in place, create folders, set the shell, start services
 rig status                            fleet git state and drift
-rig add <path>... [--force]           move files into the fleet and link them back
+rig add <path>... [--force]           move files into the fleet and link them back (seed files: copy)
+rig diff [<path>...]                  show how conflicting files (or these) differ from the fleet
 rig save "message" [--no-scan]        scan for secrets, commit, push
 rig sync                              pull (fast-forward only), then merge main into this machine
 rig guide                             how to work in a fleet safely (for you or your agent)

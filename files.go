@@ -28,6 +28,7 @@ const (
 	kindAppend   = "append"   // add the managed block to your file
 	kindUpdate   = "update"   // replace the managed block with the fleet's version
 	kindManual   = "manual"   // print mode: you add the snippet yourself
+	kindSeed     = "seed"     // seed mode: copy the fleet's file into place, once
 	kindConflict = "conflict" // your file differs; apply skips it unless --force
 	kindRemove   = "remove"   // a link rig made earlier whose file left the fleet
 )
@@ -76,6 +77,14 @@ func (f *Fleet) planFiles() ([]Action, error) {
 	if err != nil {
 		return nil, err
 	}
+	st, err := f.loadState()
+	if err != nil {
+		return nil, err
+	}
+	seeded := map[string]bool{}
+	for _, rel := range st.Seeded {
+		seeded[rel] = true
+	}
 	var actions []Action
 	linked := map[string]bool{}
 	for _, rel := range rels {
@@ -88,6 +97,10 @@ func (f *Fleet) planFiles() ([]Action, error) {
 			a, err = f.planAppend(rel)
 		case "print":
 			a, err = f.planPrint(rel)
+		case "seed":
+			// planSeed swaps an old link for a copy, so it isn't removed below.
+			linked[rel] = true
+			a, err = f.planSeed(rel, seeded[rel])
 		}
 		if err != nil {
 			return nil, err
@@ -96,10 +109,6 @@ func (f *Fleet) planFiles() ([]Action, error) {
 	}
 
 	// Links rig made on an earlier apply whose file has since left the fleet.
-	st, err := f.loadState()
-	if err != nil {
-		return nil, err
-	}
 	for _, rel := range st.Links {
 		if !linked[rel] && f.pointsIntoFleet(f.dst(rel)) {
 			actions = append(actions, Action{rel, kindRemove, "no longer in the fleet"})
@@ -181,6 +190,38 @@ func (f *Fleet) planPrint(rel string) (Action, error) {
 	return Action{rel, kindManual, "add the snippet below by hand"}, nil
 }
 
+// planSeed handles a file rig copies into place once. After that the copy is
+// the app's: it may change it freely, so a difference is only a conflict if rig
+// has never seeded the file on this machine (say the app made its own on
+// install). --force then seeds over it, backing up the app's file.
+func (f *Fleet) planSeed(rel string, seeded bool) (Action, error) {
+	src, dst := f.src(rel), f.dst(rel)
+	info, err := os.Lstat(dst)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return Action{rel, kindSeed, ""}, nil
+	case err != nil:
+		return Action{}, err
+	case info.Mode()&fs.ModeSymlink != 0:
+		if f.pointsTo(dst, src) {
+			return Action{rel, kindSeed, "replaces rig's link with a copy"}, nil
+		}
+		target, _ := os.Readlink(dst)
+		return Action{rel, kindConflict, "is a link to " + target}, nil
+	case info.IsDir():
+		return Action{rel, kindConflict, "is a directory; move it out of the way yourself"}, nil
+	}
+	same, err := sameContent(src, dst)
+	switch {
+	case err != nil:
+		return Action{}, err
+	case same || seeded:
+		return Action{rel, kindOK, ""}, nil
+	default:
+		return Action{rel, kindConflict, "exists but was never seeded; --force seeds over it"}, nil
+	}
+}
+
 // applyAction carries out one planned action. Anything it replaces or
 // modifies is backed up first.
 func (f *Fleet) applyAction(a Action, force bool, b *backup) error {
@@ -202,7 +243,17 @@ func (f *Fleet) applyAction(a Action, force bool, b *backup) error {
 		if err := b.save(a.Rel, dst); err != nil {
 			return err
 		}
+		if f.mode(a.Rel) == "seed" {
+			return seed(src, dst)
+		}
 		return replace(src, dst)
+	case kindSeed:
+		if f.isSymlink(dst) {
+			if err := os.Remove(dst); err != nil {
+				return err
+			}
+		}
+		return seed(src, dst)
 	case kindAppend, kindUpdate:
 		want, err := os.ReadFile(src)
 		if err != nil {
@@ -232,7 +283,7 @@ func (f *Fleet) applyAction(a Action, force bool, b *backup) error {
 // canForce reports whether --force may replace a conflicting file. Folders
 // are never replaced, and append/print files are never swapped for links.
 func (f *Fleet) canForce(a Action) bool {
-	if f.mode(a.Rel) != "link" {
+	if m := f.mode(a.Rel); m != "link" && m != "seed" {
 		return false
 	}
 	info, err := os.Lstat(f.dst(a.Rel))
@@ -248,6 +299,14 @@ func place(src, dst string) error {
 		return copyFile(src, dst)
 	}
 	return os.Symlink(src, dst)
+}
+
+// seed writes a copy of src at dst, replacing any file there.
+func seed(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return copyFile(src, dst)
 }
 
 // replace removes dst and places the fleet's file there instead.
@@ -412,6 +471,10 @@ type state struct {
 	// ran to the end on this machine, so rig install runs each setup once and
 	// again only when its commands change. See pendingSetups.
 	Setup map[string]string `json:"setup,omitempty"`
+	// Seeded lists seed-mode files rig has put in place on this machine (or
+	// found already matching). From then on the app owns them, and a
+	// difference from the fleet's copy is not a conflict.
+	Seeded []string `json:"seeded,omitempty"`
 }
 
 func (f *Fleet) loadState() (state, error) { return readState(f.stateDir()) }
@@ -445,6 +508,29 @@ func (f *Fleet) recordLinks() error {
 			st.Links = append(st.Links, rel)
 		}
 	}
+	return f.saveState(st)
+}
+
+// markSeeded adds files to the state's seeded list.
+func (f *Fleet) markSeeded(rels []string) error {
+	if len(rels) == 0 {
+		return nil
+	}
+	st, err := f.loadState()
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, rel := range st.Seeded {
+		have[rel] = true
+	}
+	for _, rel := range rels {
+		if !have[rel] {
+			st.Seeded = append(st.Seeded, rel)
+			have[rel] = true
+		}
+	}
+	sort.Strings(st.Seeded)
 	return f.saveState(st)
 }
 

@@ -32,8 +32,9 @@ type Config struct {
 	Dirs map[string]string `toml:"dirs"`
 
 	// Files sets how a file under home/ is applied: "link" (the default),
-	// "append" (managed block inside your existing file) or "print" (show the
-	// snippet for you to add by hand). Keys are paths relative to home/.
+	// "append" (managed block inside your existing file), "print" (show the
+	// snippet for you to add by hand) or "seed" (copy it into place once, then
+	// leave it to the app). Keys are paths relative to home/.
 	Files map[string]string `toml:"files"`
 
 	// Local maps untracked files (secrets, employer details, anything that must
@@ -106,8 +107,8 @@ func loadFleet() (*Fleet, error) {
 
 	f := &Fleet{Root: root, Branch: branch, Home: home, Config: merge(shared, machine)}
 	for rel, mode := range f.Config.Files {
-		if mode != "link" && mode != "append" && mode != "print" {
-			return nil, fmt.Errorf("%s: %q has mode %q (want link, append or print)", machineFile, rel, mode)
+		if mode != "link" && mode != "append" && mode != "print" && mode != "seed" {
+			return nil, fmt.Errorf("%s: %q has mode %q (want link, append, print or seed)", machineFile, rel, mode)
 		}
 	}
 	return f, nil

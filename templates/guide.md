@@ -74,6 +74,12 @@ caches, logs) before saving.
   edits); rig manages a marked block and leaves the rest alone
 - `print`: another program rewrites it whole, or appending would break it
   (JSON); rig only shows the snippet
+- `seed`: an app's starting state (saved sessions, settings the app rewrites
+  itself). rig copies it into place when it's missing and then leaves it to
+  the app: later changes are not drift. If the app already made its own, it's
+  a conflict until `rig apply --force` seeds over it (backed up). Set the mode
+  before `rig add`, which then copies the file instead of linking it; rerun
+  `rig add --force <path>` to refresh the fleet's copy
 
 **Secrets and employer or client details** never go in the fleet. Keep the real
 file where the user backs things up and list it under `[local]`; rig links it
@@ -104,7 +110,8 @@ If it flags something, look at it: move real secrets to a local file. Only
 use `--no-scan` when you've confirmed they're false alarms.
 
 **Check your work:** `rig plan` shows what `install` and `apply` would change.
-`rig status` shows fleet git state and drift. Both are read-only.
+`rig status` shows fleet git state and drift. `rig diff` shows how conflicting
+files differ from the fleet's copies. All three are read-only.
 
 **New machine:** `rig init <branch>`, or `rig init <branch> --from <existing>`
 to start as a copy of a similar machine. Branch names follow `[naming]` in

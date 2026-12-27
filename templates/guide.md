@@ -90,8 +90,11 @@ into place. Tracked configs include it, e.g. `Include config.local` in
 **Add a package:** put it in `packages.toml` under the right manager
 (`pacman`, `aur`, `apt`, `flatpak`, `winget`), then `rig install`. For one app
 (its package and setup commands): `rig install <app>`. Install never touches
-config files; `rig apply` installs first and then puts the configs in place,
-so on a new machine `rig apply` is the one command. Add an
+config files. `rig apply` does everything, so on a new machine it's the one
+command. Its order: dirs and the env file; linked, seeded and `[local]` files
+(so setups can use the SSH and git config, e.g. to clone private repos);
+install (the shell, packages, setups); then append and print files, which go
+into what installers wrote; then the login shell and services. Add an
 `[apps.<app>]` entry only if its config isn't at `.config/<app>`, or it needs
 setup commands (plugins and so on). Plain `rig install` runs each app's setup
 once per machine, and again whenever its commands change, so an app that came

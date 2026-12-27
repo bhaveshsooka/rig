@@ -924,3 +924,34 @@ func TestUpdateCheck(t *testing.T) {
 		t.Error("a failed check should still record the time, so rig doesn't retry every run")
 	}
 }
+
+func TestApplyOrder(t *testing.T) {
+	f := testFleet(t, map[string]string{
+		".ssh/config": "Include config.local\n",
+		".zshrc":      "alias ll='ls -l'\n",
+	})
+	secret := filepath.Join(t.TempDir(), "ssh-config.local")
+	write(t, secret, "Host github-work\n")
+	log := filepath.Join(t.TempDir(), "seen")
+	f.Config.Files.Append = []string{".zshrc"}
+	f.Config.Local = map[string]string{".ssh/config.local": secret}
+	f.Config.Apps = map[string]App{"ohmy": {Setup: []string{
+		// What the setup can see, then an installer writing its own .zshrc.
+		`[ -e ~/.ssh/config ] && echo config >> ` + log,
+		`[ -e ~/.ssh/config.local ] && echo local >> ` + log,
+		`grep -q 'rig: managed block' ~/.zshrc 2>/dev/null && echo block-too-early >> ` + log + `; true`,
+		`echo '# written by the installer' > ~/.zshrc`,
+	}}}
+	t.Setenv("HOME", f.Home)
+
+	if err := f.applyAll(false); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(log); string(data) != "config\nlocal\n" {
+		t.Errorf("setup saw %q; want the linked and local SSH files in place, and no .zshrc block yet", data)
+	}
+	zshrc, _ := os.ReadFile(f.dst(".zshrc"))
+	if !strings.HasPrefix(string(zshrc), "# written by the installer\n") || !strings.Contains(string(zshrc), "alias ll='ls -l'") {
+		t.Errorf("the block should go into the installer's .zshrc:\n%s", zshrc)
+	}
+}

@@ -101,54 +101,22 @@ func cmdApply(args []string) error {
 	if err := f.checkConfig(); err != nil {
 		return err
 	}
-	force := flags["force"] == "true"
+	return f.applyAll(flags["force"] == "true")
+}
 
-	// Packages and their setups first: setups such as oh-my-zsh write the
-	// starting files (.zshrc) that tracked config then goes into or over. A
-	// failed install doesn't stop the rest: the configs still go in place.
-	pkgs, err := f.packageStatus()
-	if err != nil {
-		return err
-	}
-	installErr := f.installAll(pkgs)
-	if installErr != nil {
-		fmt.Println("  ! install:", strings.ReplaceAll(installErr.Error(), "\n", "\n  ! install: "))
-	}
-	fmt.Println()
-
-	actions, err := f.planFiles()
-	if err != nil {
-		return err
-	}
-
-	changed, skipped, b, err := f.applyFiles(actions, force)
-	if err != nil {
-		return err
-	}
-	if path, err := f.installGitHook(); err != nil {
-		fmt.Println("  ! git hook:", err)
-	} else if path != "" {
-		fmt.Println("  + hook     ", path, "(warns if this checkout leaves the machine's branch)")
-	}
-
-	local, err := f.planLocal()
-	if err != nil {
-		return err
-	}
-	for _, a := range local {
-		if err := f.applyLocal(a); err != nil {
-			return fmt.Errorf("%s: %w", a.Rel, err)
-		}
-		switch a.Kind {
-		case kindLink, kindRelink:
-			fmt.Printf("  + local    %s -> %s\n", a.Rel, a.Source)
-			changed++
-		case kindMissing:
-			fmt.Printf("  ! local    %s: %s\n", a.Rel, a.Detail)
-			skipped++
-		}
-	}
-
+// applyAll is rig apply, in an order that lets each step rely on the last:
+//
+//  1. dirs and the env file, which [local] sources and configs refer to;
+//  2. linked and seeded files and [local] files: everything tools read, such
+//     as the SSH and git config (and their machine-only includes) that setups
+//     need to clone private repos;
+//  3. install: the shell, missing packages, then pending setups;
+//  4. append and print files, which go into what installers wrote (oh-my-zsh
+//     writes the starting .zshrc);
+//  5. the login shell and services.
+//
+// A failed install doesn't stop the rest: the configs still go in place.
+func (f *Fleet) applyAll(force bool) error {
 	for _, dir := range f.missingDirs() {
 		if err := os.MkdirAll(dir, 0o755); errors.Is(err, fs.ErrPermission) {
 			fmt.Printf("  ! cannot create %s; run: sudo mkdir -p %s && sudo chown $USER: %s\n", dir, dir, dir)
@@ -168,6 +136,63 @@ func cmdApply(args []string) error {
 		}
 		fmt.Println("  ~ write   ", path)
 	}
+
+	b := f.newBackup()
+	actions, err := f.planFiles()
+	if err != nil {
+		return err
+	}
+	early, _ := f.splitAfterInstall(actions)
+	changed, skipped, err := f.applyFilesInto(early, force, b)
+	if err != nil {
+		return err
+	}
+	if path, err := f.installGitHook(); err != nil {
+		fmt.Println("  ! git hook:", err)
+	} else if path != "" {
+		fmt.Println("  + hook     ", path, "(warns if this checkout leaves the machine's branch)")
+	}
+	local, err := f.planLocal()
+	if err != nil {
+		return err
+	}
+	for _, a := range local {
+		if err := f.applyLocal(a); err != nil {
+			return fmt.Errorf("%s: %w", a.Rel, err)
+		}
+		switch a.Kind {
+		case kindLink, kindRelink:
+			fmt.Printf("  + local    %s -> %s\n", a.Rel, a.Source)
+			changed++
+		case kindMissing:
+			fmt.Printf("  ! local    %s: %s\n", a.Rel, a.Detail)
+			skipped++
+		}
+	}
+
+	fmt.Println()
+	pkgs, err := f.packageStatus()
+	if err != nil {
+		return err
+	}
+	installErr := f.installAll(pkgs)
+	if installErr != nil {
+		fmt.Println("  ! install:", strings.ReplaceAll(installErr.Error(), "\n", "\n  ! install: "))
+		skipped++
+	}
+	fmt.Println()
+
+	// Plan these again: installers may have just written the files they go into.
+	if actions, err = f.planFiles(); err != nil {
+		return err
+	}
+	_, late := f.splitAfterInstall(actions)
+	c, s, err := f.applyFilesInto(late, force, b)
+	if err != nil {
+		return err
+	}
+	changed, skipped = changed+c, skipped+s
+
 	sh, err := f.checkShell()
 	if err != nil {
 		return err
@@ -184,24 +209,42 @@ func cmdApply(args []string) error {
 	if note != "" {
 		fmt.Println("  ", note)
 	}
-	c, s := f.startServices(todo)
+	c, s = f.startServices(todo)
 	changed, skipped = changed+c, skipped+s
-	if installErr != nil {
-		skipped++
-	}
 	printSummary(changed, skipped, b, force)
 	return nil
+}
+
+// splitAfterInstall separates the files apply puts in place before installing
+// from the append and print files it leaves until after: those go into files
+// that installers may write.
+func (f *Fleet) splitAfterInstall(actions []Action) (early, late []Action) {
+	for _, a := range actions {
+		if m := f.mode(a.Rel); m == "append" || m == "print" {
+			late = append(late, a)
+		} else {
+			early = append(early, a)
+		}
+	}
+	return early, late
 }
 
 // applyFiles carries out planned file actions, printing each change.
 func (f *Fleet) applyFiles(actions []Action, force bool) (changed, skipped int, b *backup, err error) {
 	b = f.newBackup()
+	changed, skipped, err = f.applyFilesInto(actions, force, b)
+	return changed, skipped, b, err
+}
+
+// applyFilesInto is applyFiles with the backup given, so one apply that
+// places files in two steps keeps one backup folder.
+func (f *Fleet) applyFilesInto(actions []Action, force bool, b *backup) (changed, skipped int, err error) {
 	var seeded []string
 	for _, a := range actions {
 		// Decide before applying: applying changes what canForce sees.
 		skip := a.Kind == kindConflict && !(force && f.canForce(a))
 		if err := f.applyAction(a, force, b); err != nil {
-			return changed, skipped, b, fmt.Errorf("%s: %w", a.Rel, err)
+			return changed, skipped, fmt.Errorf("%s: %w", a.Rel, err)
 		}
 		if f.mode(a.Rel) == "seed" && !skip {
 			seeded = append(seeded, a.Rel)
@@ -224,9 +267,9 @@ func (f *Fleet) applyFiles(actions []Action, force bool) (changed, skipped int, 
 		}
 	}
 	if err := f.recordLinks(); err != nil {
-		return changed, skipped, b, err
+		return changed, skipped, err
 	}
-	return changed, skipped, b, f.markSeeded(seeded)
+	return changed, skipped, f.markSeeded(seeded)
 }
 
 func printSummary(changed, skipped int, b *backup, force bool) {

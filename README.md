@@ -45,7 +45,7 @@ On another machine, or after a reinstall:
 git clone <your fleet> ~/.rig && cd ~/.rig
 git switch home-laptop-arch       # or: rig init <branch> --from <similar machine>
 rig plan                          # see what would change
-rig apply                         # install packages, then put config files in place
+rig apply                         # put configs in place, install packages, set up the rest
 ```
 
 ## How it works
@@ -148,7 +148,7 @@ rig new <folder>                      start a new fleet repo
 rig init <branch> [--from <branch>]   create a machine branch
 rig plan [--diff]                     show what install and apply would change
 rig install [<app>...]                install missing packages and run pending setups, or just these apps
-rig apply [--force]                   install, then put config files in place, create folders, set the shell, start services
+rig apply [--force]                   everything: folders, env file, configs, install, append blocks, shell, services
 rig status                            fleet git state and drift
 rig add <path>... [--force]           move files into the fleet and link them back (seed files: copy)
 rig save "message" [--no-scan]        scan for secrets, commit, push

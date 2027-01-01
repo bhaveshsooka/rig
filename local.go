@@ -44,6 +44,9 @@ func (f *Fleet) planLocal() ([]localAction, error) {
 		}
 		_, srcErr := os.Stat(a.Source)
 		srcMissing := a.Source == "" || errors.Is(srcErr, fs.ErrNotExist)
+		// A link whose target is gone (the source moved) holds nothing: replace it.
+		_, targetErr := os.Stat(dst)
+		dstBroken := !dstMissing && errors.Is(targetErr, fs.ErrNotExist)
 
 		switch {
 		case a.Source == "" && dstMissing:
@@ -52,10 +55,12 @@ func (f *Fleet) planLocal() ([]localAction, error) {
 			a.Kind = kindOK
 		case f.pointsTo(dst, a.Source) || (useCopies && !dstMissing && !srcMissing):
 			a.Kind = kindOK
-		case dstMissing && srcMissing:
+		case (dstMissing || dstBroken) && srcMissing:
 			a.Kind, a.Detail = kindMissing, "put it at "+a.Source
 		case dstMissing:
 			a.Kind = kindLink
+		case dstBroken:
+			a.Kind = kindRelink
 		case srcMissing:
 			a.Kind, a.Detail = kindMissing, "exists here only; move it to "+a.Source+" so it's backed up"
 		default:

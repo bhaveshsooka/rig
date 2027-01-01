@@ -306,6 +306,36 @@ func TestLocalFiles(t *testing.T) {
 	}
 }
 
+func TestLocalSourceMoved(t *testing.T) {
+	f := testFleet(t, nil)
+	secrets := filepath.Join(filepath.Dir(f.Home), "secrets")
+	f.Config.Dirs = map[string]string{"secrets": secrets}
+	// The link points at the old place; the file now lives at the new one.
+	old := filepath.Join(secrets, "rig", f.Branch, "ssh-config.local")
+	write(t, old, "Host work\n")
+	if err := place(old, f.dst(".ssh/config.local")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(old, filepath.Join(secrets, "rig", "ssh-config.local")); err != nil {
+		t.Fatal(err)
+	}
+	f.Config.Local = map[string]string{".ssh/config.local": "$RIG_DIR_SECRETS/rig/ssh-config.local"}
+
+	actions, err := f.planLocal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != 1 || actions[0].Kind != kindRelink {
+		t.Fatalf("broken link: %+v, want a relink", actions)
+	}
+	if err := f.applyLocal(actions[0]); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(f.dst(".ssh/config.local")); err != nil || string(data) != "Host work\n" {
+		t.Errorf("after relink: %q, %v", data, err)
+	}
+}
+
 func TestRiskyGit(t *testing.T) {
 	live := t.TempDir()
 	home := t.TempDir()
